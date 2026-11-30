@@ -68,16 +68,13 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 		return nil, fmt.Errorf("parse location: %w", err)
 	}
 
-	upload := Upload{client: c, location: loc}
+	upload := Upload{client: c, resumableLocation: loc}
 	headers := []string{"Upload-Complete", "Upload-Length", "Upload-Limit", "Upload-Offset"}
 	if err := processResponseHeaders(resp, headers, []string{"Upload-Offset"}, &upload); err != nil {
 		return nil, newTusError()
 	}
 	if resp.Header.Get("Upload-Length") == "" {
 		upload.length = -1 // length is unknown or has not been set yet
-	}
-	if upload.complete {
-		upload.finalizedLocation = upload.location
 	}
 
 	return &upload, nil
@@ -94,8 +91,6 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 
 	// Upload is complete regardless the presence of the Upload-Complete header in the response
 	upload.complete = true
-	// Assume all data has been confirmed even if the server doesn't support the interim responses carrying the offset changes.
-	upload.Offset = int64(len(data))
 
 	// Response may contain the optional Location header, treat it as the finalized location
 	if v := resp.Header.Get("Location"); v != "" {
@@ -106,8 +101,6 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 		upload.finalizedLocation = loc
 		// Response contains the Location header, so the upload is valid even if the server does not support interim responses
 		validUpload = &upload
-	} else {
-		upload.finalizedLocation = upload.location
 	}
 
 	// Upload-Limit is optional header as well, read it if present
@@ -133,9 +126,6 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 	}
 
 	/* 2xx, 3xx response */
-
-	// Assume all data has been confirmed even if the server doesn't support the interim responses carrying the offset changes.
-	upload.Offset = int64(len(data))
 
 	headers := []string{"Upload-Limit", "Location"}
 	if err := processResponseHeaders(resp, headers, []string{"Location"}, &upload); err != nil {
@@ -221,8 +211,8 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 	}
 
 	resp, err := c.sendData(data, length, req, &upload)
-	var validUpload *Upload  // "Valid" means the upload has location or finalized location
-	if upload.location != nil {
+	var validUpload *Upload // "Valid" means the upload has location or finalized location
+	if upload.resumableLocation != nil {
 		validUpload = &upload // Location was received in the interim responses
 		if err != nil {
 			return nil, upload, validUpload, newTusError() // TODO: incomplete write
@@ -234,6 +224,7 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 
 	// Server can explicitly mark the upload as complete in the error response.
 	// Otherwise, assume that the upload remains incomplete until handling the 2xx response.
+	// TODO: when upload is marked as complete, the error should be non-retryable. Check this
 	if resp.Header.Get("Upload-Complete") == "?1" {
 		upload.complete = true
 	}
@@ -241,11 +232,14 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
 		return resp, upload, validUpload, newTusError() // TODO: too large
-	case resp.StatusCode >= 500 && upload.location != nil:
+	case resp.StatusCode >= 500 && upload.resumableLocation != nil && upload.Offset < length:
 		return resp, upload, validUpload, newTusError() // TODO: incomplete write
 	case resp.StatusCode >= 400:
 		return resp, upload, validUpload, newTusError() // TODO: unexpected error
 	}
+
+	// Assume all data has been confirmed even if the server doesn't support the interim responses carrying the offset changes.
+	upload.Offset = int64(len(data))
 
 	return resp, upload, validUpload, nil
 }

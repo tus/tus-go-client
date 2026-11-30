@@ -17,8 +17,9 @@ func NewUpload(location string, client Client) (*Upload, error) {
 	}
 
 	return &Upload{
-		location: loc,
-		client:   client,
+		resumableLocation: loc,
+		client:            client,
+		length:            -1,
 	}, nil
 }
 
@@ -26,7 +27,7 @@ type Upload struct {
 	Offset int64
 
 	limits            *Limits
-	location          *url.URL
+	resumableLocation *url.URL
 	finalizedLocation *url.URL
 	length            int64
 	complete          bool
@@ -36,53 +37,80 @@ type Upload struct {
 
 func (u *Upload) Write(p []byte) (n int, err error) {
 	if u.complete {
-		return 0, newTusError() // TODO: return a specific error indicating that the upload is complete
+		return 0, newTusError()
 	}
-	oldOffset := u.Offset
-	// TODO: check limits (and size if limits are valid?)
+	if u.length >= 0 {
+		if u.Offset+int64(len(p)) > u.length {
+			return 0, newTusError()
+		}
+	}
+	if u.limits != nil {
+		if u.limits.MaxAppendSize != nil && int64(len(p)) > *u.limits.MaxAppendSize {
+			return 0, newTusError()
+		}
+		if int64(len(p)) < u.limits.MinAppendSize {
+			return 0, newTusError()
+		}
+	}
 
-	resp, err := u.appendUpload(p, "?0")
+	resp, advance, err := u.appendUpload(p, "?0")
 	defer closeResponseBody(resp)
 	if err != nil {
-		return 0, err
+		return advance, err
 	}
 
-	switch resp.Header.Get("Upload-Complete") {
-	case "":
-		return int(u.Offset - oldOffset), newTusError()
-	case "?1":
-		return int(u.Offset - oldOffset), newTusError()
+	if resp.Header.Get("Upload-Complete") == "?1" {
+		return advance, newTusError() // TODO: protocol error
 	}
 
-	return int(u.Offset - oldOffset), nil
+	return advance, nil
 }
 
 func (u *Upload) Finalize(p []byte) (n int, err error) {
 	if u.complete {
-		return 0, newTusError() // TODO: return a specific error indicating that the upload is complete
+		return 0, newTusError()
 	}
-	oldOffset := u.Offset
-	// TODO: check limits (and size if limits are valid?)
+	if u.length >= 0 {
+		if u.Offset+int64(len(p)) > u.length {
+			return 0, newTusError()
+		}
+	}
+	if u.limits != nil {
+		if u.limits.MaxAppendSize != nil && int64(len(p)) > *u.limits.MaxAppendSize {
+			return 0, newTusError()
+		}
+	}
 
-	resp, err := u.appendUpload(p, "?1")
+	resp, advance, err := u.appendUpload(p, "?1")
 	defer closeResponseBody(resp)
 	if err != nil {
-		return 0, err
+		return advance, err
 	}
 
-	// TODO: is check for "?0" needed?
+	// Upload is complete regardless the Upload-Complete header in the response
+	u.complete = true
+
 	switch resp.Header.Get("Upload-Complete") {
 	case "":
-		return int(u.Offset - oldOffset), newTusError()
+		return advance, newTusError() // TODO: protocol error
 	case "?0":
-		return int(u.Offset - oldOffset), newTusError()
+		return advance, newTusError() // TODO: protocol error
 	}
 
-	return int(u.Offset - oldOffset), nil
+	// Response may contain the optional Location header, treat it as the finalized location
+	if v := resp.Header.Get("Location"); v != "" {
+		loc, err := url.Parse(v)
+		if err != nil {
+			return advance, newTusError() // TODO: protocol error
+		}
+		u.finalizedLocation = loc
+	}
+
+	return advance, nil
 }
 
 func (u *Upload) Reload() (int64, error) {
-	res, err := u.client.GetUpload(u.location.String())
+	res, err := u.client.GetUpload(u.resumableLocation.String())
 	if err != nil {
 		return 0, err
 	}
@@ -91,7 +119,6 @@ func (u *Upload) Reload() (int64, error) {
 	u.length = res.length
 	u.complete = res.complete
 	u.limits = res.limits
-	u.finalizedLocation = res.finalizedLocation
 
 	return u.Offset, nil
 }
@@ -133,21 +160,29 @@ func (u Upload) Length() int64 {
 
 func (u *Upload) SetLength(size int64) error {
 	if size < -1 {
-		return fmt.Errorf("invalid length: %d", size)
+		return newTusError()
 	}
 	if u.length != -1 {
-		return fmt.Errorf("length is already set to %d", u.length)
+		return newTusError()
+	}
+	if u.limits != nil {
+		if u.limits.MaxSize != nil && size > *u.limits.MaxSize {
+			return newTusError()
+		}
+		if size < u.limits.MinSize {
+			return newTusError()
+		}
 	}
 
 	u.length = size
 	return nil
 }
 
-func (u Upload) Location() string {
-	if u.location == nil {
+func (u Upload) ResumableLocation() string {
+	if u.resumableLocation == nil {
 		return ""
 	}
-	return u.location.String()
+	return u.resumableLocation.String()
 }
 
 func (u Upload) FinalizedLocation() string {
@@ -155,6 +190,16 @@ func (u Upload) FinalizedLocation() string {
 		return ""
 	}
 	return u.finalizedLocation.String()
+}
+
+func (u Upload) Location() string {
+	if u.finalizedLocation != nil {
+		return u.finalizedLocation.String()
+	}
+	if u.resumableLocation != nil {
+		return u.resumableLocation.String()
+	}
+	return ""
 }
 
 func (u Upload) Limits() (Limits, bool) {
@@ -168,26 +213,62 @@ func (u Upload) IsComplete() bool {
 	return u.complete
 }
 
-func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, error) {
-	// TODO: check limits (and size if limits are valid?)
+func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, int, error) {
+	if u.Offset < 0 {
+		return nil, 0, fmt.Errorf("negative offset: %d", u.Offset)
+	}
+	oldOffset := u.Offset
 
-	loc := u.client.endpoint.ResolveReference(u.location)
+	loc := u.client.endpoint.ResolveReference(u.resumableLocation)
 	req, err := u.client.createRequest(http.MethodPatch, loc.String(), u.on1xxResponse)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, 0, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/partial-upload")
 	req.Header.Set("Upload-Offset", strconv.FormatInt(u.Offset, 10))
 	req.Header.Set("Upload-Complete", uploadComplete)
 
-	resp, err := u.client.sendData(req, u, int64(len(p)), p)
+	resp, err := u.client.sendData(p, u.length, req, u)
 	defer closeResponseBody(resp)
+	// Offset change received from interim responses (if any)
+	advance := int(u.Offset - oldOffset)
 	if err != nil {
-		return nil, err
+		return nil, advance, err
 	}
-	// TODO: 409
 
-	return resp, nil
+	// Server can explicitly mark the upload as complete in the error response, which means that the upload no longer
+	// accepts data.
+	// TODO: when upload is marked as complete, the error should be non-retryable. Check this
+	if resp.Header.Get("Upload-Complete") == "?1" {
+		u.complete = true
+	}
+
+	switch {
+	case resp.StatusCode == http.StatusRequestEntityTooLarge:
+		return resp, advance, newTusError() // TODO: too large
+	case resp.StatusCode == http.StatusConflict:
+		if v := resp.Header.Get("Upload-Offset"); v != "" {
+			offset, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return resp, advance, newTusError() // TODO: protocol error
+			}
+			if offset < 0 {
+				return resp, advance, newTusError() // TODO: protocol error
+			}
+			return resp, advance, newTusError() // TODO: offset mismatch (include the correct offset)
+		}
+		fallthrough
+	case resp.StatusCode >= 500 && advance > 0 && advance < len(p):
+		return resp, advance, newTusError() // TODO: incomplete write
+	case resp.StatusCode >= 400:
+		return resp, advance, newTusError() // TODO: unexpected error
+	}
+
+	// Assume all data was accepted if the server did not return an error, regardless of the Upload-Offset header presence
+	advance = len(p)
+	u.Offset += int64(advance)
+
+	return resp, advance, nil
 }
 
 func (u *Upload) on1xxResponse(code int, header textproto.MIMEHeader) error {
@@ -195,13 +276,11 @@ func (u *Upload) on1xxResponse(code int, header textproto.MIMEHeader) error {
 		return nil
 	}
 
-	seen := make(map[string]struct{})
 	for k, v := range header {
 		// TODO: white list of headers, other to ignore
-		if _, ok := seen[k]; ok {
-			return newTusError() // TODO: protocol error
+		if len(v) != 1 {
+			return newTusError()
 		}
-		seen[k] = struct{}{}
 		if err := u.processResponseHeader(k, v[0]); err != nil {
 			return fmt.Errorf("header %q: %w", k, err)
 		}
@@ -221,9 +300,15 @@ func (u *Upload) processResponseHeader(key, value string) error {
 		if err != nil {
 			return err
 		}
-		if offset < 0 {
+		switch {
+		case offset < 0:
 			return fmt.Errorf("value is negative: %q", value)
+		case offset < u.Offset:
+			return fmt.Errorf("going backwards: offset=%d, newOffset=%d", u.Offset, offset)
+		case u.length >= 0 && offset > u.length:
+			return fmt.Errorf("advanced too far: offset=%d, newOffset=%d, length=%d", u.Offset, offset, u.length)
 		}
+
 		u.Offset = offset
 	case "Upload-Length":
 		length, err := strconv.ParseInt(value, 10, 64)
@@ -245,7 +330,7 @@ func (u *Upload) processResponseHeader(key, value string) error {
 		if err != nil {
 			return fmt.Errorf("parse: %w", err)
 		}
-		u.location = loc
+		u.resumableLocation = loc
 	case "Upload-Complete":
 		switch value {
 		case "?0":
