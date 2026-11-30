@@ -7,8 +7,17 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strconv"
 )
+
+var interimResponseHeaderWhitelist = []string{
+	"Upload-Offset",
+	"Upload-Length",
+	"Upload-Limit",
+	"Location",
+	"Upload-Complete",
+}
 
 func NewUpload(location string, client Client) (*Upload, error) {
 	loc, err := url.Parse(location)
@@ -28,7 +37,7 @@ type Upload struct {
 
 	limits            *Limits
 	resumableLocation *url.URL
-	finalizedLocation *url.URL
+	finalizedLocation string
 	length            int64
 	complete          bool
 
@@ -37,19 +46,19 @@ type Upload struct {
 
 func (u *Upload) Write(p []byte) (n int, err error) {
 	if u.complete {
-		return 0, newTusError()
+		return 0, fmt.Errorf("upload is already complete")
 	}
 	if u.length >= 0 {
 		if u.Offset+int64(len(p)) > u.length {
-			return 0, newTusError()
+			return 0, fmt.Errorf("write exceeds upload length")
 		}
 	}
 	if u.limits != nil {
 		if u.limits.MaxAppendSize != nil && int64(len(p)) > *u.limits.MaxAppendSize {
-			return 0, newTusError()
+			return 0, fmt.Errorf("write exceeds maximum append size")
 		}
 		if int64(len(p)) < u.limits.MinAppendSize {
-			return 0, newTusError()
+			return 0, fmt.Errorf("write is smaller than minimum append size")
 		}
 	}
 
@@ -60,7 +69,7 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 	}
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
-		return advance, newTusError() // TODO: protocol error
+		return advance, newError(ErrProtocolError, resp, errors.New("server unexpectedly marked the upload as complete"))
 	}
 
 	return advance, nil
@@ -68,16 +77,16 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 
 func (u *Upload) Finalize(p []byte) (n int, err error) {
 	if u.complete {
-		return 0, newTusError()
+		return 0, fmt.Errorf("upload is already complete")
 	}
 	if u.length >= 0 {
 		if u.Offset+int64(len(p)) > u.length {
-			return 0, newTusError()
+			return 0, fmt.Errorf("write exceeds upload length")
 		}
 	}
 	if u.limits != nil {
 		if u.limits.MaxAppendSize != nil && int64(len(p)) > *u.limits.MaxAppendSize {
-			return 0, newTusError()
+			return 0, fmt.Errorf("write exceeds maximum append size")
 		}
 	}
 
@@ -92,18 +101,18 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 
 	switch resp.Header.Get("Upload-Complete") {
 	case "":
-		return advance, newTusError() // TODO: protocol error
+		return advance, newError(ErrProtocolError, resp, errors.New("missed required header: Upload-Complete"))
 	case "?0":
-		return advance, newTusError() // TODO: protocol error
+		return advance, newError(ErrProtocolError, resp, errors.New("server unexpectedly did not mark the upload as complete"))
 	}
 
 	// Response may contain the optional Location header, treat it as the finalized location
 	if v := resp.Header.Get("Location"); v != "" {
 		loc, err := url.Parse(v)
 		if err != nil {
-			return advance, newTusError() // TODO: protocol error
+			return advance, newError(ErrProtocolError, resp, fmt.Errorf("parse Location header: %w", err))
 		}
-		u.finalizedLocation = loc
+		u.finalizedLocation = loc.String()
 	}
 
 	return advance, nil
@@ -160,17 +169,17 @@ func (u Upload) Length() int64 {
 
 func (u *Upload) SetLength(size int64) error {
 	if size < -1 {
-		return newTusError()
+		return fmt.Errorf("invalid length: %d", size)
 	}
 	if u.length != -1 {
-		return newTusError()
+		return fmt.Errorf("length is already set")
 	}
 	if u.limits != nil {
 		if u.limits.MaxSize != nil && size > *u.limits.MaxSize {
-			return newTusError()
+			return fmt.Errorf("length exceeds maximum size")
 		}
 		if size < u.limits.MinSize {
-			return newTusError()
+			return fmt.Errorf("length is smaller than minimum size")
 		}
 	}
 
@@ -186,15 +195,12 @@ func (u Upload) ResumableLocation() string {
 }
 
 func (u Upload) FinalizedLocation() string {
-	if u.finalizedLocation == nil {
-		return ""
-	}
-	return u.finalizedLocation.String()
+	return u.finalizedLocation
 }
 
 func (u Upload) Location() string {
-	if u.finalizedLocation != nil {
-		return u.finalizedLocation.String()
+	if u.finalizedLocation != "" {
+		return u.finalizedLocation
 	}
 	if u.resumableLocation != nil {
 		return u.resumableLocation.String()
@@ -236,32 +242,25 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 		return nil, advance, err
 	}
 
-	// Server can explicitly mark the upload as complete in the error response, which means that the upload no longer
-	// accepts data.
-	// TODO: when upload is marked as complete, the error should be non-retryable. Check this
-	if resp.Header.Get("Upload-Complete") == "?1" {
-		u.complete = true
-	}
-
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
-		return resp, advance, newTusError() // TODO: too large
+		return resp, advance, newError(ErrTooLarge, resp, nil)
 	case resp.StatusCode == http.StatusConflict:
 		if v := resp.Header.Get("Upload-Offset"); v != "" {
 			offset, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
-				return resp, advance, newTusError() // TODO: protocol error
+				return resp, advance, newError(ErrProtocolError, resp, fmt.Errorf("parse Upload-Offset header: %w", err))
 			}
 			if offset < 0 {
-				return resp, advance, newTusError() // TODO: protocol error
+				return resp, advance, newError(ErrProtocolError, resp, errors.New("negative Upload-Offset header"))
 			}
-			return resp, advance, newTusError() // TODO: offset mismatch (include the correct offset)
+			return resp, advance, newError(ErrOffsetsNotSynced, resp, nil)
 		}
 		fallthrough
 	case resp.StatusCode >= 500 && advance > 0 && advance < len(p):
-		return resp, advance, newTusError() // TODO: incomplete write
+		return resp, advance, newError(ErrIncompleteWrite, resp, nil)
 	case resp.StatusCode >= 400:
-		return resp, advance, newTusError() // TODO: unexpected error
+		return resp, advance, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
 	// Assume all data was accepted if the server did not return an error, regardless of the Upload-Offset header presence
@@ -277,9 +276,11 @@ func (u *Upload) on1xxResponse(code int, header textproto.MIMEHeader) error {
 	}
 
 	for k, v := range header {
-		// TODO: white list of headers, other to ignore
+		if !slices.Contains(interimResponseHeaderWhitelist, k) {
+			continue
+		}
 		if len(v) != 1 {
-			return newTusError()
+			return fmt.Errorf("more than one values of header %q", k)
 		}
 		if err := u.processResponseHeader(k, v[0]); err != nil {
 			return fmt.Errorf("header %q: %w", k, err)

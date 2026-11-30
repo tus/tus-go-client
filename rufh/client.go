@@ -3,6 +3,7 @@ package rufh
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -60,7 +61,7 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	defer closeResponseBody(resp)
 
 	if resp.StatusCode >= 400 {
-		return nil, newTusError()
+		return nil, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
 	loc, err := url.Parse(location)
@@ -71,7 +72,7 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	upload := Upload{client: c, resumableLocation: loc}
 	headers := []string{"Upload-Complete", "Upload-Length", "Upload-Limit", "Upload-Offset"}
 	if err := processResponseHeaders(resp, headers, []string{"Upload-Offset"}, &upload); err != nil {
-		return nil, newTusError()
+		return nil, newError(ErrProtocolError, resp, err)
 	}
 	if resp.Header.Get("Upload-Length") == "" {
 		upload.length = -1 // length is unknown or has not been set yet
@@ -96,16 +97,16 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 	if v := resp.Header.Get("Location"); v != "" {
 		loc, err := url.Parse(v)
 		if err != nil {
-			return validUpload, newTusError() // TODO: protocol error
+			return validUpload, newError(ErrProtocolError, resp, err)
 		}
-		upload.finalizedLocation = loc
+		upload.finalizedLocation = loc.String()
 		// Response contains the Location header, so the upload is valid even if the server does not support interim responses
 		validUpload = &upload
 	}
 
 	// Upload-Limit is optional header as well, read it if present
 	if err := processResponseHeaders(resp, []string{"Upload-Limit"}, nil, &upload); err != nil {
-		return validUpload, newTusError()
+		return validUpload, newError(ErrProtocolError, resp, err)
 	}
 
 	return validUpload, err
@@ -129,7 +130,7 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 
 	headers := []string{"Upload-Limit", "Location"}
 	if err := processResponseHeaders(resp, headers, []string{"Location"}, &upload); err != nil {
-		return validUpload, newTusError()
+		return validUpload, newError(ErrProtocolError, resp, err)
 	}
 	// Response contains the Location header, so the upload is valid even if the server does not support interim responses
 	validUpload = &upload
@@ -137,11 +138,11 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 	// On success, server is required to set the upload limits either in the interim responses or in the final response.
 	// This is less strict than the protocol spec requires, where both interim and final responses have to contain the upload limits.
 	if upload.limits == nil {
-		return validUpload, newTusError() // TODO: protocol error
+		return validUpload, newError(ErrProtocolError, resp, errors.New("missing required header: Upload-Limit"))
 	}
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
-		return validUpload, newTusError() // TODO: protocol error
+		return validUpload, newError(ErrProtocolError, resp, errors.New("server unexpectedly marked the upload as complete"))
 	}
 
 	return validUpload, err
@@ -160,7 +161,7 @@ func (c Client) CancelUpload(location string) error {
 	defer closeResponseBody(resp)
 
 	if resp.StatusCode >= 400 {
-		return newTusError()
+		return newError(ErrUnexpectedResponse, resp, nil)
 	}
 	return nil
 }
@@ -178,14 +179,14 @@ func (c Client) GetServerLimits() (Limits, error) {
 	defer closeResponseBody(resp)
 
 	if resp.StatusCode >= 400 {
-		return Limits{}, newTusError()
+		return Limits{}, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
 	var res Limits
 	if v := resp.Header.Get("Upload-Limit"); v == "" {
-		return Limits{}, newTusError() // TODO: protocol error, server does not support upload creation or this is not a tus server
+		return Limits{}, newError(ErrProtocolError, resp, errors.New("server does not support the upload creation or resumable uploads"))
 	} else if err := res.UnmarshalText([]byte(v)); err != nil {
-		return Limits{}, newTusError() // TODO: protocol error
+		return Limits{}, newError(ErrProtocolError, resp, fmt.Errorf("unmarshal Upload-Limit: %w", err))
 	}
 
 	return res, nil
@@ -215,27 +216,20 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 	if upload.resumableLocation != nil {
 		validUpload = &upload // Location was received in the interim responses
 		if err != nil {
-			return nil, upload, validUpload, newTusError() // TODO: incomplete write
+			return nil, upload, validUpload, newError(ErrIncompleteWrite, resp, err)
 		}
 	}
 	if err != nil {
 		return nil, upload, validUpload, err
 	}
 
-	// Server can explicitly mark the upload as complete in the error response.
-	// Otherwise, assume that the upload remains incomplete until handling the 2xx response.
-	// TODO: when upload is marked as complete, the error should be non-retryable. Check this
-	if resp.Header.Get("Upload-Complete") == "?1" {
-		upload.complete = true
-	}
-
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
-		return resp, upload, validUpload, newTusError() // TODO: too large
+		return resp, upload, validUpload, newError(ErrTooLarge, resp, nil)
 	case resp.StatusCode >= 500 && upload.resumableLocation != nil && upload.Offset < length:
-		return resp, upload, validUpload, newTusError() // TODO: incomplete write
+		return resp, upload, validUpload, newError(ErrIncompleteWrite, resp, nil)
 	case resp.StatusCode >= 400:
-		return resp, upload, validUpload, newTusError() // TODO: unexpected error
+		return resp, upload, validUpload, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
 	// Assume all data has been confirmed even if the server doesn't support the interim responses carrying the offset changes.
@@ -248,7 +242,7 @@ func (c Client) sendData(data []byte, length int64, req *http.Request, upload *U
 	if length >= 0 {
 		req.Header.Set("Upload-Length", fmt.Sprintf("%d", length))
 	}
-	req.ContentLength = int64(len(data)) // TODO: remove if len(data) == 0?
+	req.ContentLength = int64(len(data))
 	if len(data) > 0 {
 		req.Body = io.NopCloser(bytes.NewReader(data))
 	} else {
