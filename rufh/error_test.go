@@ -66,8 +66,8 @@ var _ = Describe("Error", func() {
 				"too large: (HTTP 413: Content-Length=-1)"),
 			Entry("Upload-Offset", ErrOffsetsNotSynced, http.StatusConflict, int64(14), http.Header{"Upload-Offset": {"512"}}, nil,
 				"offsets not synced: (HTTP 409: Content-Length=14)"),
-			Entry("zero Upload-Offset", ErrIncompleteWrite, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"0"}}, nil,
-				"incomplete write: (HTTP 204: Content-Length=0)"),
+			Entry("zero Upload-Offset", ErrProtocolError, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"0"}}, nil,
+				"protocol error: (HTTP 204: Content-Length=0)"),
 			Entry("malformed Upload-Offset", ErrProtocolError, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"abc"}}, nil,
 				"protocol error: (HTTP 204: Content-Length=0)"),
 			Entry("empty Upload-Offset", ErrProtocolError, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {""}}, nil,
@@ -76,8 +76,8 @@ var _ = Describe("Error", func() {
 				"protocol error: (HTTP 200: Content-Length=0)"),
 			Entry("inner error", ErrProtocolError, http.StatusOK, int64(0), nil, errors.New("boom"),
 				"protocol error: (HTTP 200: Content-Length=0): boom"),
-			Entry("Upload-Offset and inner error", ErrIncompleteWrite, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"100"}}, errors.New("boom"),
-				"incomplete write: (HTTP 204: Content-Length=0): boom"),
+			Entry("Upload-Offset and inner error", ErrProtocolError, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"100"}}, errors.New("boom"),
+				"protocol error: (HTTP 204: Content-Length=0): boom"),
 		)
 		It("should include the method and the URL of the request", func() {
 			resp := testResponse(http.StatusNotFound, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
@@ -212,11 +212,11 @@ var _ = Describe("Error", func() {
 			Ω(target.Response()).Should(HaveHTTPStatus(http.StatusOK))
 		})
 		It("should extract a Error wrapped by fmt.Errorf", func() {
-			err := fmt.Errorf("upload failed: %w", newError(ErrIncompleteWrite, nil, errors.New("boom")))
+			err := fmt.Errorf("upload failed: %w", newError(ErrOffsetsNotSynced, nil, errors.New("boom")))
 
 			var target Error
 			Ω(errors.As(err, &target)).Should(BeTrue())
-			Ω(target.msg).Should(Equal("incomplete write"))
+			Ω(target.msg).Should(Equal("offsets not synced"))
 		})
 		It("should extract the outermost Error of a nested chain", func() {
 			var err error = newError(ErrProtocolError, nil, ErrUnexpectedResponse)

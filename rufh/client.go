@@ -215,9 +215,6 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 	var validUpload *Upload // "Valid" means the upload has location or finalized location
 	if upload.resumableLocation != nil {
 		validUpload = &upload // Location was received in the interim responses
-		if err != nil {
-			return nil, upload, validUpload, newError(ErrIncompleteWrite, resp, err)
-		}
 	}
 	if err != nil {
 		return nil, upload, validUpload, err
@@ -226,8 +223,6 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
 		return resp, upload, validUpload, newError(ErrTooLarge, resp, nil)
-	case resp.StatusCode >= 500 && upload.resumableLocation != nil && upload.Offset < length:
-		return resp, upload, validUpload, newError(ErrIncompleteWrite, resp, nil)
 	case resp.StatusCode >= 400:
 		return resp, upload, validUpload, newError(ErrUnexpectedResponse, resp, nil)
 	}

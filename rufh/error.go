@@ -10,7 +10,6 @@ import (
 )
 
 var (
-	ErrIncompleteWrite    = Error{msg: "incomplete write"}
 	ErrProtocolError      = Error{msg: "protocol error"}
 	ErrTooLarge           = Error{msg: "too large"}
 	ErrUnexpectedResponse = Error{msg: "unexpected response"}
