@@ -40,18 +40,18 @@ func testResponse(status int, body *closeTrackingBody, contentLength int64) *htt
 var _ = Describe("Error", func() {
 	Context("Error", func() {
 		It("should join the sentinel message and the inner error", func() {
-			err := newError(ErrProtocolError, nil, errors.New("boom"))
+			err := newError(ErrProtocol, nil, errors.New("boom"))
 			Ω(err.Error()).Should(Equal("protocol error: boom"))
 		})
 		It("should keep the inner error message built by fmt.Errorf", func() {
-			err := newError(ErrProtocolError, nil, fmt.Errorf("cannot parse %q: %w", "abc", errors.New("bad syntax")))
+			err := newError(ErrProtocol, nil, fmt.Errorf("cannot parse %q: %w", "abc", errors.New("bad syntax")))
 			Ω(err.Error()).Should(Equal(`protocol error: cannot parse "abc": bad syntax`))
 		})
 		It("should render a message when a bare sentinel is used", func() {
-			Ω(ErrProtocolError.Error()).Should(Equal("protocol error"))
+			Ω(ErrProtocol.Error()).Should(Equal("protocol error"))
 		})
 		It("should render a message when neither response nor inner error is given", func() {
-			Ω(newError(ErrProtocolError, nil, nil).Error()).Should(Equal("protocol error"))
+			Ω(newError(ErrProtocol, nil, nil).Error()).Should(Equal("protocol error"))
 		})
 		DescribeTable("should include the status code and the content length of the response, but not the Upload-Offset header",
 			func(re Error, status int, contentLength int64, header http.Header, inner error, expect string) {
@@ -62,21 +62,21 @@ var _ = Describe("Error", func() {
 			},
 			Entry("no headers", ErrUnexpectedResponse, http.StatusNotFound, int64(14), nil, nil,
 				"unexpected response: (HTTP 404: Content-Length=14)"),
-			Entry("unknown content length", ErrTooLarge, http.StatusRequestEntityTooLarge, int64(-1), nil, nil,
-				"too large: (HTTP 413: Content-Length=-1)"),
+			Entry("unknown content length", ErrLimitsViolation, http.StatusRequestEntityTooLarge, int64(-1), nil, nil,
+				"limits violation: (HTTP 413: Content-Length=-1)"),
 			Entry("Upload-Offset", ErrOffsetsNotSynced, http.StatusConflict, int64(14), http.Header{"Upload-Offset": {"512"}}, nil,
 				"offsets not synced: (HTTP 409: Content-Length=14)"),
-			Entry("zero Upload-Offset", ErrProtocolError, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"0"}}, nil,
+			Entry("zero Upload-Offset", ErrProtocol, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"0"}}, nil,
 				"protocol error: (HTTP 204: Content-Length=0)"),
-			Entry("malformed Upload-Offset", ErrProtocolError, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"abc"}}, nil,
+			Entry("malformed Upload-Offset", ErrProtocol, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"abc"}}, nil,
 				"protocol error: (HTTP 204: Content-Length=0)"),
-			Entry("empty Upload-Offset", ErrProtocolError, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {""}}, nil,
+			Entry("empty Upload-Offset", ErrProtocol, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {""}}, nil,
 				"protocol error: (HTTP 204: Content-Length=0)"),
-			Entry("other headers only", ErrProtocolError, http.StatusOK, int64(0), http.Header{"Upload-Length": {"1024"}, "X-Foo": {"bar"}}, nil,
+			Entry("other headers only", ErrProtocol, http.StatusOK, int64(0), http.Header{"Upload-Length": {"1024"}, "X-Foo": {"bar"}}, nil,
 				"protocol error: (HTTP 200: Content-Length=0)"),
-			Entry("inner error", ErrProtocolError, http.StatusOK, int64(0), nil, errors.New("boom"),
+			Entry("inner error", ErrProtocol, http.StatusOK, int64(0), nil, errors.New("boom"),
 				"protocol error: (HTTP 200: Content-Length=0): boom"),
-			Entry("Upload-Offset and inner error", ErrProtocolError, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"100"}}, errors.New("boom"),
+			Entry("Upload-Offset and inner error", ErrProtocol, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"100"}}, errors.New("boom"),
 				"protocol error: (HTTP 204: Content-Length=0): boom"),
 		)
 		It("should include the method and the URL of the request", func() {
@@ -119,41 +119,41 @@ var _ = Describe("Error", func() {
 	Context("Unwrap", func() {
 		It("should return the inner error", func() {
 			inner := errors.New("boom")
-			unwrapped := newError(ErrProtocolError, nil, inner).Unwrap()
+			unwrapped := newError(ErrProtocol, nil, inner).Unwrap()
 			Ω(unwrapped).Should(MatchError(inner))
 			Ω(unwrapped.Error()).Should(Equal("boom"))
 		})
 		It("should return nil for a bare sentinel", func() {
-			Ω(ErrProtocolError.Unwrap()).Should(BeNil())
+			Ω(ErrProtocol.Unwrap()).Should(BeNil())
 		})
 		It("should return nil if neither response nor inner error is given", func() {
-			Ω(newError(ErrProtocolError, nil, nil).Unwrap()).Should(BeNil())
+			Ω(newError(ErrProtocol, nil, nil).Unwrap()).Should(BeNil())
 		})
 		It("should return nil if the response body has been read successfully", func() {
-			err := newError(ErrProtocolError, testResponse(http.StatusOK, &closeTrackingBody{Reader: strings.NewReader("body")}, 4), nil)
+			err := newError(ErrProtocol, testResponse(http.StatusOK, &closeTrackingBody{Reader: strings.NewReader("body")}, 4), nil)
 			Ω(err.Unwrap()).Should(BeNil())
 		})
 	})
 
 	Context("errors.Is", func() {
 		It("should match the sentinel it was built from", func() {
-			var err error = newError(ErrProtocolError, nil, errors.New("boom"))
-			Ω(errors.Is(err, ErrProtocolError)).Should(BeTrue())
+			var err error = newError(ErrProtocol, nil, errors.New("boom"))
+			Ω(errors.Is(err, ErrProtocol)).Should(BeTrue())
 		})
 		It("should not match a different sentinel", func() {
-			var err error = newError(ErrProtocolError, nil, errors.New("boom"))
+			var err error = newError(ErrProtocol, nil, errors.New("boom"))
 			Ω(errors.Is(err, ErrUnexpectedResponse)).Should(BeFalse())
 		})
 		It("should not match an error of another type with the same message", func() {
-			var err error = newError(ErrProtocolError, nil, errors.New("boom"))
-			Ω(tusgo.ErrProtocol.Error()).Should(Equal(ErrProtocolError.Error()))
+			var err error = newError(ErrProtocol, nil, errors.New("boom"))
+			Ω(tusgo.ErrProtocol.Error()).Should(Equal(ErrProtocol.Error()))
 			Ω(errors.Is(err, tusgo.ErrProtocol)).Should(BeFalse())
-			Ω(errors.Is(ErrProtocolError, tusgo.ErrProtocol)).Should(BeFalse())
-			Ω(errors.Is(tusgo.ErrProtocol, ErrProtocolError)).Should(BeFalse()) // nolint: staticcheck
+			Ω(errors.Is(ErrProtocol, tusgo.ErrProtocol)).Should(BeFalse())
+			Ω(errors.Is(tusgo.ErrProtocol, ErrProtocol)).Should(BeFalse()) // nolint: staticcheck
 		})
 		It("should match regardless of the inner error the sentinel carries", func() {
-			a := newError(ErrTooLarge, nil, errors.New("first"))
-			b := newError(ErrTooLarge, nil, errors.New("second"))
+			a := newError(ErrLimitsViolation, nil, errors.New("first"))
+			b := newError(ErrLimitsViolation, nil, errors.New("second"))
 			Ω(errors.Is(a, b)).Should(BeTrue())
 			Ω(errors.Is(b, a)).Should(BeTrue())
 		})
@@ -163,38 +163,38 @@ var _ = Describe("Error", func() {
 			Ω(errors.Is(err, ErrUnexpectedResponse)).Should(BeFalse())
 		})
 		It("should match a bare sentinel against itself", func() {
-			Ω(errors.Is(ErrProtocolError, ErrProtocolError)).Should(BeTrue())
+			Ω(errors.Is(ErrProtocol, ErrProtocol)).Should(BeTrue())
 		})
 		It("should not match a bare sentinel against another one", func() {
-			Ω(errors.Is(ErrProtocolError, ErrTooLarge)).Should(BeFalse())
+			Ω(errors.Is(ErrProtocol, ErrLimitsViolation)).Should(BeFalse())
 		})
 		It("should match the inner error", func() {
 			inner := errors.New("boom")
-			var err error = newError(ErrProtocolError, nil, inner)
+			var err error = newError(ErrProtocol, nil, inner)
 			Ω(errors.Is(err, inner)).Should(BeTrue())
 		})
 		It("should match an error wrapped deeper in the inner chain", func() {
 			inner := errors.New("boom")
-			var err error = newError(ErrProtocolError, nil, fmt.Errorf("context: %w", inner))
+			var err error = newError(ErrProtocol, nil, fmt.Errorf("context: %w", inner))
 			Ω(errors.Is(err, inner)).Should(BeTrue())
 		})
 		It("should match both sentinels when one Error carries another", func() {
-			var err error = newError(ErrProtocolError, nil, ErrUnexpectedResponse)
-			Ω(errors.Is(err, ErrProtocolError)).Should(BeTrue())
+			var err error = newError(ErrProtocol, nil, ErrUnexpectedResponse)
+			Ω(errors.Is(err, ErrProtocol)).Should(BeTrue())
 			Ω(errors.Is(err, ErrUnexpectedResponse)).Should(BeTrue())
 		})
 		It("should match an error of another type carried as the inner error", func() {
-			var err error = newError(ErrProtocolError, nil, tusgo.ErrCannotUpload)
+			var err error = newError(ErrProtocol, nil, tusgo.ErrCannotUpload)
 			Ω(errors.Is(err, tusgo.ErrCannotUpload)).Should(BeTrue())
 			Ω(errors.Is(err, tusgo.ErrProtocol)).Should(BeFalse())
 		})
 		It("should survive being wrapped by fmt.Errorf", func() {
 			err := fmt.Errorf("upload failed: %w", newError(ErrUnexpectedResponse, nil, errors.New("boom")))
 			Ω(errors.Is(err, ErrUnexpectedResponse)).Should(BeTrue())
-			Ω(errors.Is(err, ErrProtocolError)).Should(BeFalse())
+			Ω(errors.Is(err, ErrProtocol)).Should(BeFalse())
 		})
 		It("should not match an unrelated error", func() {
-			var err error = newError(ErrProtocolError, nil, errors.New("boom"))
+			var err error = newError(ErrProtocol, nil, errors.New("boom"))
 			Ω(errors.Is(err, io.EOF)).Should(BeFalse())
 		})
 	})
@@ -203,7 +203,7 @@ var _ = Describe("Error", func() {
 		It("should extract a Error with its message, inner error and response", func() {
 			inner := errors.New("boom")
 			resp := testResponse(http.StatusOK, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
-			var err error = newError(ErrProtocolError, resp, inner)
+			var err error = newError(ErrProtocol, resp, inner)
 
 			var target Error
 			Ω(errors.As(err, &target)).Should(BeTrue())
@@ -219,7 +219,7 @@ var _ = Describe("Error", func() {
 			Ω(target.msg).Should(Equal("offsets not synced"))
 		})
 		It("should extract the outermost Error of a nested chain", func() {
-			var err error = newError(ErrProtocolError, nil, ErrUnexpectedResponse)
+			var err error = newError(ErrProtocol, nil, ErrUnexpectedResponse)
 
 			var target Error
 			Ω(errors.As(err, &target)).Should(BeTrue())
@@ -242,7 +242,7 @@ var _ = Describe("Error", func() {
 			Ω(ErrUnexpectedResponse.resp).Should(BeNil())
 		})
 		It("should join the inner error to the inner error of an already contextualized error", func() {
-			first := newError(ErrProtocolError, nil, errors.New("first"))
+			first := newError(ErrProtocol, nil, errors.New("first"))
 			second := newError(first, nil, errors.New("second"))
 
 			Ω(second.Error()).Should(Equal("protocol error: first\nsecond"))
@@ -252,10 +252,10 @@ var _ = Describe("Error", func() {
 
 	Context("Response", func() {
 		It("should return nil if no response is given", func() {
-			Ω(newError(ErrProtocolError, nil, errors.New("boom")).Response()).Should(BeNil())
+			Ω(newError(ErrProtocol, nil, errors.New("boom")).Response()).Should(BeNil())
 		})
 		It("should return nil for a bare sentinel", func() {
-			Ω(ErrProtocolError.Response()).Should(BeNil())
+			Ω(ErrProtocol.Response()).Should(BeNil())
 		})
 		It("should return a copy of the given response with the body read into a buffer", func() {
 			body := &closeTrackingBody{Reader: strings.NewReader("no such upload")}
@@ -293,7 +293,7 @@ var _ = Describe("Error", func() {
 			body := &closeTrackingBody{Reader: strings.NewReader(data)}
 			resp := testResponse(http.StatusRequestEntityTooLarge, body, int64(len(data)))
 
-			err := newError(ErrTooLarge, resp, nil)
+			err := newError(ErrLimitsViolation, resp, nil)
 			Ω(err.Unwrap()).Should(BeNil())
 			Ω(err.Response()).Should(HaveHTTPBody([]byte(data)))
 		})
@@ -301,7 +301,7 @@ var _ = Describe("Error", func() {
 			body := &closeTrackingBody{Reader: strings.NewReader(strings.Repeat("x", bodyReadLimit) + strings.Repeat("y", 100))}
 			resp := testResponse(http.StatusRequestEntityTooLarge, body, -1)
 
-			err := newError(ErrTooLarge, resp, nil)
+			err := newError(ErrLimitsViolation, resp, nil)
 			Ω(err.Unwrap()).Should(BeNil())
 			Ω(err.Response()).Should(HaveHTTPBody([]byte(strings.Repeat("x", bodyReadLimit))))
 			Ω(body.closed).Should(BeFalse())
@@ -336,9 +336,9 @@ var _ = Describe("Error", func() {
 			resp := testResponse(http.StatusOK, body, 4)
 			inner := errors.New("bad header")
 
-			err := newError(ErrProtocolError, resp, inner)
+			err := newError(ErrProtocol, resp, inner)
 			Ω(err).Should(And(
-				MatchError(ErrProtocolError),
+				MatchError(ErrProtocol),
 				MatchError(inner),
 				MatchError("protocol error: (HTTP 200: Content-Length=4): read response body: read on closed body\nbad header"),
 			))
@@ -356,7 +356,7 @@ var _ = Describe("Error", func() {
 			Ω(err.StatusCode()).Should(Equal(0))
 		})
 		It("should return 0 for a bare sentinel", func() {
-			Ω(ErrProtocolError.StatusCode()).Should(Equal(0))
+			Ω(ErrProtocol.StatusCode()).Should(Equal(0))
 		})
 	})
 

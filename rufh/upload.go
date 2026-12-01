@@ -144,10 +144,10 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 	}
 	if u.limits != nil {
 		if u.limits.MaxAppendSize != nil && int64(len(p)) > *u.limits.MaxAppendSize {
-			return 0, fmt.Errorf("write exceeds maximum append size")
+			return 0, newError(ErrLimitsViolation, nil, fmt.Errorf("data exceeds maximum append size %d", *u.limits.MaxAppendSize))
 		}
 		if int64(len(p)) < u.limits.MinAppendSize {
-			return 0, fmt.Errorf("write is smaller than minimum append size")
+			return 0, newError(ErrLimitsViolation, nil, fmt.Errorf("data is smaller than minimum append size %d", u.limits.MinAppendSize))
 		}
 	}
 
@@ -158,7 +158,7 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 	}
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
-		return advance, newError(ErrProtocolError, resp, errors.New("server unexpectedly marked the upload as complete"))
+		return advance, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
 	}
 
 	return advance, nil
@@ -174,8 +174,9 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 		}
 	}
 	if u.limits != nil {
+		// When finalizing the upload, the minimum append size limit is not applied.
 		if u.limits.MaxAppendSize != nil && int64(len(p)) > *u.limits.MaxAppendSize {
-			return 0, fmt.Errorf("write exceeds maximum append size")
+			return 0, newError(ErrLimitsViolation, nil, fmt.Errorf("data exceeds maximum append size %d", *u.limits.MaxAppendSize))
 		}
 	}
 
@@ -190,16 +191,16 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 
 	switch resp.Header.Get("Upload-Complete") {
 	case "":
-		return advance, newError(ErrProtocolError, resp, errors.New("missed required header: Upload-Complete"))
+		return advance, newError(ErrProtocol, resp, errors.New("missed required header: Upload-Complete"))
 	case "?0":
-		return advance, newError(ErrProtocolError, resp, errors.New("server unexpectedly did not mark the upload as complete"))
+		return advance, newError(ErrProtocol, resp, errors.New("server unexpectedly did not mark the upload as complete"))
 	}
 
 	// Response may contain the optional Location header, treat it as the finalized location
 	if v := resp.Header.Get("Location"); v != "" {
 		loc, err := url.Parse(v)
 		if err != nil {
-			return advance, newError(ErrProtocolError, resp, fmt.Errorf("parse Location header: %w", err))
+			return advance, newError(ErrProtocol, resp, fmt.Errorf("parse Location header: %w", err))
 		}
 		u.finalizedLocation = loc.String()
 	}
@@ -265,10 +266,10 @@ func (u *Upload) SetLength(size int64) error {
 	}
 	if u.limits != nil {
 		if u.limits.MaxSize != nil && size > *u.limits.MaxSize {
-			return fmt.Errorf("length exceeds maximum size")
+			return newError(ErrLimitsViolation, nil, fmt.Errorf("length exceeds maximum size %d", *u.limits.MaxSize))
 		}
 		if size < u.limits.MinSize {
-			return fmt.Errorf("length is smaller than minimum size")
+			return newError(ErrLimitsViolation, nil, fmt.Errorf("length is smaller than minimum size %d", u.limits.MinSize))
 		}
 	}
 
@@ -333,17 +334,17 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
-		return resp, advance, newError(ErrTooLarge, resp, nil)
+		return resp, advance, newError(ErrLimitsViolation, resp, fmt.Errorf("data is too large"))
 	case resp.StatusCode == http.StatusConflict:
 		if v := resp.Header.Get("Upload-Offset"); v != "" {
 			offset, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
-				return resp, advance, newError(ErrProtocolError, resp, fmt.Errorf("parse Upload-Offset header: %w", err))
+				return resp, advance, newError(ErrProtocol, resp, fmt.Errorf("parse Upload-Offset header: %w", err))
 			}
 			if offset < 0 {
-				return resp, advance, newError(ErrProtocolError, resp, errors.New("negative Upload-Offset header"))
+				return resp, advance, newError(ErrProtocol, resp, errors.New("negative Upload-Offset header"))
 			}
-			return resp, advance, newError(ErrOffsetsNotSynced, resp, nil)
+			return resp, advance, newError(ErrOffsetsNotSynced, resp, fmt.Errorf("offsets sent=%d, received=%d", oldOffset, offset))
 		}
 		fallthrough
 	case resp.StatusCode >= 400:

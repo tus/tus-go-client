@@ -72,7 +72,7 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	upload := Upload{client: c, resumableLocation: loc}
 	headers := []string{"Upload-Complete", "Upload-Length", "Upload-Limit", "Upload-Offset"}
 	if err := processResponseHeaders(resp, headers, []string{"Upload-Offset"}, &upload); err != nil {
-		return nil, newError(ErrProtocolError, resp, err)
+		return nil, newError(ErrProtocol, resp, err)
 	}
 	if resp.Header.Get("Upload-Length") == "" {
 		upload.length = -1 // length is unknown or has not been set yet
@@ -97,7 +97,7 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 	if v := resp.Header.Get("Location"); v != "" {
 		loc, err := url.Parse(v)
 		if err != nil {
-			return validUpload, newError(ErrProtocolError, resp, err)
+			return validUpload, newError(ErrProtocol, resp, err)
 		}
 		upload.finalizedLocation = loc.String()
 		// Response contains the Location header, so the upload is valid even if the server does not support interim responses
@@ -106,7 +106,7 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 
 	// Upload-Limit is optional header as well, read it if present
 	if err := processResponseHeaders(resp, []string{"Upload-Limit"}, nil, &upload); err != nil {
-		return validUpload, newError(ErrProtocolError, resp, err)
+		return validUpload, newError(ErrProtocol, resp, err)
 	}
 
 	return validUpload, err
@@ -117,7 +117,7 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 		return nil, fmt.Errorf("invalid length: %d", length)
 	}
 	if length < int64(len(data)) {
-		return nil, fmt.Errorf("length %d is less than data length %d", length, len(data))
+		return nil, fmt.Errorf("data with length %d does not fit into length %d", len(data), length)
 	}
 
 	resp, upload, validUpload, err := c.createUpload(length, data, contentType, contentEncoding, "?0")
@@ -130,7 +130,7 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 
 	headers := []string{"Upload-Limit", "Location"}
 	if err := processResponseHeaders(resp, headers, []string{"Location"}, &upload); err != nil {
-		return validUpload, newError(ErrProtocolError, resp, err)
+		return validUpload, newError(ErrProtocol, resp, err)
 	}
 	// Response contains the Location header, so the upload is valid even if the server does not support interim responses
 	validUpload = &upload
@@ -138,11 +138,11 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 	// On success, server is required to set the upload limits either in the interim responses or in the final response.
 	// This is less strict than the protocol spec requires, where both interim and final responses have to contain the upload limits.
 	if upload.limits == nil {
-		return validUpload, newError(ErrProtocolError, resp, errors.New("missing required header: Upload-Limit"))
+		return validUpload, newError(ErrProtocol, resp, errors.New("missing required header: Upload-Limit"))
 	}
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
-		return validUpload, newError(ErrProtocolError, resp, errors.New("server unexpectedly marked the upload as complete"))
+		return validUpload, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
 	}
 
 	return validUpload, err
@@ -184,9 +184,9 @@ func (c Client) GetServerLimits() (Limits, error) {
 
 	var res Limits
 	if v := resp.Header.Get("Upload-Limit"); v == "" {
-		return Limits{}, newError(ErrProtocolError, resp, errors.New("server does not support the upload creation or resumable uploads"))
+		return Limits{}, newError(ErrProtocol, resp, errors.New("server does not support the upload creation or resumable uploads"))
 	} else if err := res.UnmarshalText([]byte(v)); err != nil {
-		return Limits{}, newError(ErrProtocolError, resp, fmt.Errorf("unmarshal Upload-Limit: %w", err))
+		return Limits{}, newError(ErrProtocol, resp, fmt.Errorf("unmarshal Upload-Limit: %w", err))
 	}
 
 	return res, nil
@@ -222,7 +222,7 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
-		return resp, upload, validUpload, newError(ErrTooLarge, resp, nil)
+		return resp, upload, validUpload, newError(ErrLimitsViolation, resp, fmt.Errorf("data is too large"))
 	case resp.StatusCode >= 400:
 		return resp, upload, validUpload, newError(ErrUnexpectedResponse, resp, nil)
 	}

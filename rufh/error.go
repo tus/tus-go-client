@@ -10,8 +10,8 @@ import (
 )
 
 var (
-	ErrProtocolError      = Error{msg: "protocol error"}
-	ErrTooLarge           = Error{msg: "too large"}
+	ErrProtocol           = Error{msg: "protocol error"}
+	ErrLimitsViolation    = Error{msg: "limits violation"}
 	ErrUnexpectedResponse = Error{msg: "unexpected response"}
 	ErrOffsetsNotSynced   = Error{msg: "offsets not synced"}
 )
