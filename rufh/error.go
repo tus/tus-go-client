@@ -52,7 +52,11 @@ func (e Error) Error() string {
 		if e.resp.Request != nil && e.resp.Request.URL != nil {
 			fmt.Fprintf(&b, " %s %s", e.resp.Request.Method, e.resp.Request.URL)
 		}
-		fmt.Fprintf(&b, " (HTTP %d: Content-Length=%d)", e.resp.StatusCode, e.resp.ContentLength)
+		fmt.Fprintf(&b, " (HTTP %d: Content-Length=%d", e.resp.StatusCode, e.resp.ContentLength)
+		if v := e.resp.Header.Get("Upload-Complete"); v != "" {
+			fmt.Fprintf(&b, ", Upload-Complete=%q", v)
+		}
+		b.WriteString(")")
 	}
 	if e.inner != nil {
 		fmt.Fprintf(&b, ": %s", e.inner.Error())

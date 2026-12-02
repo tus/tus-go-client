@@ -53,7 +53,7 @@ var _ = Describe("Error", func() {
 		It("should render a message when neither response nor inner error is given", func() {
 			Ω(newError(ErrProtocol, nil, nil).Error()).Should(Equal("protocol error"))
 		})
-		DescribeTable("should include the status code and the content length of the response, but not the Upload-Offset header",
+		DescribeTable("should include the status code, the content length and the Upload-Complete header of the response, but not the Upload-Offset header",
 			func(re Error, status int, contentLength int64, header http.Header, inner error, expect string) {
 				resp := testResponse(status, &closeTrackingBody{Reader: strings.NewReader("no such upload")}, contentLength)
 				resp.Header = header
@@ -78,6 +78,20 @@ var _ = Describe("Error", func() {
 				"protocol error: (HTTP 200: Content-Length=0): boom"),
 			Entry("Upload-Offset and inner error", ErrProtocol, http.StatusNoContent, int64(0), http.Header{"Upload-Offset": {"100"}}, errors.New("boom"),
 				"protocol error: (HTTP 204: Content-Length=0): boom"),
+			Entry("true Upload-Complete", ErrUnexpectedResponse, http.StatusBadRequest, int64(14), http.Header{"Upload-Complete": {"?1"}}, nil,
+				`unexpected response: (HTTP 400: Content-Length=14, Upload-Complete="?1")`),
+			Entry("false Upload-Complete", ErrUnexpectedResponse, http.StatusBadRequest, int64(14), http.Header{"Upload-Complete": {"?0"}}, nil,
+				`unexpected response: (HTTP 400: Content-Length=14, Upload-Complete="?0")`),
+			Entry("empty Upload-Complete", ErrUnexpectedResponse, http.StatusBadRequest, int64(14), http.Header{"Upload-Complete": {""}}, nil,
+				"unexpected response: (HTTP 400: Content-Length=14)"),
+			Entry("malformed Upload-Complete is quoted", ErrProtocol, http.StatusOK, int64(0), http.Header{"Upload-Complete": {`a"b`}}, nil,
+				`protocol error: (HTTP 200: Content-Length=0, Upload-Complete="a\"b")`),
+			Entry("only the first Upload-Complete value", ErrProtocol, http.StatusOK, int64(0), http.Header{"Upload-Complete": {"?0", "?1"}}, nil,
+				`protocol error: (HTTP 200: Content-Length=0, Upload-Complete="?0")`),
+			Entry("Upload-Complete and Upload-Offset", ErrOffsetsNotSynced, http.StatusConflict, int64(14), http.Header{"Upload-Complete": {"?1"}, "Upload-Offset": {"512"}}, nil,
+				`offsets not synced: (HTTP 409: Content-Length=14, Upload-Complete="?1")`),
+			Entry("Upload-Complete and inner error", ErrUnexpectedResponse, http.StatusInternalServerError, int64(-1), http.Header{"Upload-Complete": {"?1"}}, errors.New("boom"),
+				`unexpected response: (HTTP 500: Content-Length=-1, Upload-Complete="?1"): boom`),
 		)
 		It("should include the method and the URL of the request", func() {
 			resp := testResponse(http.StatusNotFound, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
@@ -109,6 +123,19 @@ var _ = Describe("Error", func() {
 
 			Ω(newError(ErrOffsetsNotSynced, resp, nil).Error()).
 				Should(Equal("offsets not synced: GET " + srv.URL + " (HTTP 409: Content-Length=0)"))
+		})
+		It("should include the Upload-Complete header of a real response regardless of its case on the wire", func() {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header()["upload-complete"] = []string{"?1"}
+				w.WriteHeader(http.StatusBadRequest)
+			}))
+			defer srv.Close()
+			resp, err := http.Get(srv.URL)
+			Ω(err).ShouldNot(HaveOccurred())
+			defer resp.Body.Close()
+
+			Ω(newError(ErrUnexpectedResponse, resp, nil).Error()).
+				Should(Equal("unexpected response: GET " + srv.URL + ` (HTTP 400: Content-Length=0, Upload-Complete="?1")`))
 		})
 		It("should be usable as a wrapped error message", func() {
 			err := fmt.Errorf("upload failed: %w", newError(ErrUnexpectedResponse, nil, errors.New("boom")))
