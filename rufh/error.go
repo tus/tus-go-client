@@ -10,10 +10,26 @@ import (
 )
 
 var (
-	ErrProtocol           = Error{msg: "protocol error"}
-	ErrLimitsViolation    = Error{msg: "limits violation"}
+	// ErrProtocol is a general error that is returned when an otherwise successful server response contains malformed data.
+	// This error may indicate that the server does not support resumable uploads, or server misbehaves.
+	ErrProtocol = Error{msg: "protocol error"}
+
+	// ErrUnexpectedResponse is a general error that returned when the server has responded with an unexpected status code.
+	// This error may indicate that the server does not support resumable uploads, or the response is originated
+	// by a proxy server or CDN.
 	ErrUnexpectedResponse = Error{msg: "unexpected response"}
-	ErrOffsetsNotSynced   = Error{msg: "offsets not synced"}
+
+	// ErrLimitsViolation occurs when trying to send the data that does not fit into the server limits.
+	// This error may originate either from the preliminary local validation or from the server response.
+	// Once this error occurs, adjust the data size to fit the limits and retry.
+	ErrLimitsViolation = Error{msg: "limits violation"}
+
+	// ErrOffsetsNotSynced indicates that [Upload.Offset] does not match the offset on the server.
+	// This error may occur when sending the data from the start to the upload that already contains some data.
+	// Or when the server has accepted data, but its response was lost.
+	//
+	// To fix this error, call [Upload.Reload] method or fetch the upload by [Client.GetUpload], and try again.
+	ErrOffsetsNotSynced = Error{msg: "offsets not synced"}
 )
 
 // bodyReadLimit is the maximum number of the response body bytes included in an error message
@@ -76,11 +92,11 @@ func (e Error) StatusCode() int {
 	return 0
 }
 
-// UploadClosed reports whether the server has forcibly marked the upload as completed due to an error while decoding
-// the data representation from the request or by the internal reasons. The server accepts no further data to the
-// closed upload, so the caller must not retry or resume it.
+// UploadClosed reports whether the server marked the upload as complete in the error response, which it may do
+// when it cannot process the request data (for example, due to a content decoding failure) or for internal reasons.
+// A closed upload accepts no further data and must not be retried or resumed.
 //
-// UploadClosed returns false if the Error contains no response.
+// UploadClosed returns false if e carries no response.
 func (e Error) UploadClosed() bool {
 	if e.resp == nil {
 		return false

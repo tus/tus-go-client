@@ -7,14 +7,27 @@ import (
 	"time"
 )
 
+// Limits is a set of constraints that the server may impose on the upload and data transfer process.
+// It is used to validate the upload before sending data.
 type Limits struct {
-	MaxSize       *int64
-	MinSize       int64
+	// MaxSize is the maximum size of the upload in bytes the server may create. If nil, maximum size is not limited.
+	MaxSize *int64
+
+	// MinSize is the minimum size of the upload in bytes the server may create. If zero, minimum size is not limited.
+	MinSize int64
+
+	// MaxAppendSize is the maximum size of data that can be sent in a single request. If nil, maximum size is not limited.
 	MaxAppendSize *int64
+
+	// MinAppendSize is the minimum size of data that can be sent in a single request. If zero, minimum size is not limited.
 	MinAppendSize int64
-	MaxAge        time.Duration
+
+	// MaxAge is the remaining lifetime of the upload, measured from the time the response was generated.
+	// It is informational only and is not used for validation. Zero means the server reported no lifetime.
+	MaxAge time.Duration
 }
 
+// IsZero reports whether the limits are empty.
 func (l Limits) IsZero() bool {
 	return l == Limits{}
 }

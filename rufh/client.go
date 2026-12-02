@@ -1,3 +1,37 @@
+// Package rufh implements a client for the Resumable Uploads for HTTP (RUFH) protocol, as specified in
+// [draft-ietf-httpbis-resumable-upload-16].
+//
+// RUFH is the IETF successor to TUS, but it differs significantly from TUS v1 and the two are not compatible.
+// For TUS v1 servers, use the parent package [github.com/bdragon300/tusgo/v2].
+//
+// The package API is built around two types:
+//
+//   - [Client] manages the upload lifecycle: it creates uploads with [Client.InitiateUpload] and
+//     [Client.SubmitUpload], fetches them with [Client.GetUpload], cancels them with [Client.CancelUpload],
+//     and retrieves the server limits with [Client.GetServerLimits].
+//   - [Upload] represents a single upload and its state on the server. It transfers data with [Upload.Write]
+//     and completes the upload with [Upload.Finalize], each in a single request. For chunked transfers, wrap
+//     it in [github.com/bdragon300/tusgo/v2.ChunkedWriter].
+//
+// Uploading data of unknown length:
+//
+//	client, _ := rufh.NewClient(endpoint)
+//	upload, _ := client.InitiateUpload(-1, nil, "", "")
+//	io.Copy(upload, data)
+//	upload.Finalize(nil)
+//
+// Upload tracks the transfer offset locally and must be synchronized with the server before resuming an existing
+// upload, using [Upload.Reload] or [Client.GetUpload]. Progress reported by the server during a request is
+// applied as it arrives and exposed through [Upload.OnOffsetChange]. When the server limits are known, data is
+// validated against them before it is sent.
+//
+// Errors are returned as [Error] values, which can be matched against the package sentinels with [errors.Is] and
+// give access to the HTTP response that caused them.
+//
+// Requests can be customized through [Client.ExtraHeaders], a custom [Client.Client], or [Client.DoRequest],
+// which takes over request execution entirely.
+//
+// [draft-ietf-httpbis-resumable-upload-16]: https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-16.html
 package rufh
 
 import (
@@ -19,6 +53,7 @@ const (
 
 var dummy1xxCb = func(code int, header textproto.MIMEHeader) error { return nil }
 
+// NewClient creates a new Client with the given endpoint.
 func NewClient(endpoint *url.URL) (*Client, error) {
 	if endpoint == nil {
 		panic("endpoint is nil")
@@ -28,22 +63,86 @@ func NewClient(endpoint *url.URL) (*Client, error) {
 	}, nil
 }
 
+// Client manages the uploads using the [Resumable Uploads for HTTP] protocol. It provides the basic methods to
+// create, cancel the uploads, and also to get the server limits.
+//
+// Client itself is not intended to upload the data to the resumable upload resources, use [Upload] and [ChunkedWriter]
+// for that.
+//
+// Client is safe for concurrent use by multiple goroutines.
+//
+// [Resumable Uploads for HTTP]: https://datatracker.ietf.org/doc/draft-ietf-httpbis-resumable-upload/
 type Client struct {
-	ExtraHeaders       http.Header
-	DoRequest          DoRequestFunc
-	Client             HTTPClient
+	// ExtraHeaders are the additional HTTP headers sent with every request to the server.
+	// They may be used for authentication, cache control, etc.
+	ExtraHeaders http.Header
+
+	// DoRequest is called on every request, that sends a prepared [http.Request] and interim response handler callback
+	// passed as arguments, and returns the [http.Response].
+	//
+	// Because the protocol uses the [Interim HTTP responses], the callback code must be able to work with them.
+	// The provided [http.Request] is already has attached the [httptrace.ClientTrace] to its context, so the
+	// standard [http.Client] will handle the interim responses automatically.
+	//
+	// If callback code just uses the passed request, the code is simple, just don't lose the request's context:
+	//
+	//  client.DoRequest := func(req *http.Request, _ func(code int, header textproto.MIMEHeader) error) (*http.Response, error) {
+	//      req = req.WithContext(context.WithValue(req.Context(), "my-key", "my-value"))
+	//      return http.DefaultClient.Do(req)
+	//  }
+	//
+	// However, if code handles the interim responses or reconstructs the request, it must use the passed second
+	// parameter. The standard [http.Client] uses the [httptrace.ClientTrace] for catch interim responses. So, the
+	// simple code collecting the metrics may look like this:
+	//
+	//  client.DoRequest := func(req *http.Request, on1xx func(code int, header textproto.MIMEHeader) error) (*http.Response, error) {
+	//      ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+	//          Got1xxResponse: func(code int, header textproto.MIMEHeader) error {
+	//              httpResponsesMetric.WithLabelValues(req.Method, req.URL.Path, fmt.Sprintf("%d", code)).Inc()
+	//              return on1xx(code, header)
+	//          },
+	//      })
+	//      newReq, _ := http.NewRequestWithContext(ctx, req.Method, req.URL.String(), req.Body)
+	//      newReq.Header = req.Header.Clone()
+	//      resp, err := http.DefaultClient.Do(newReq)
+	//      if err == nil {
+	//          httpResponsesMetric.WithLabelValues(req.Method, req.URL.Path, fmt.Sprintf("%d", resp.StatusCode)).Inc()
+	//      }
+	//      return resp, err
+	//  }
+	//
+	// DoRequest code callback must be safe for concurrent use by multiple goroutines.
+	// If nil, the library uses the Client field or [http.DefaultClient].
+	//
+	// DoRequest may be used for testing, logging, collecting the metrics, shaping the connection speed,
+	// modifying the request before sending, etc.
+	//
+	// [Interim HTTP responses]: https://httpwg.org/specs/rfc9110.html#status.1xx
+	DoRequest DoRequestFunc
+
+	// Client is the HTTP client used to send requests to the server. If nil, [http.DefaultClient] is used.
+	// This field is ignored if DoRequest is set.
+	Client HTTPClient
+
+	// CreateUploadMethod is the HTTP method used to create a new upload resource in [Client.InitiateUpload] and
+	// [Client.SubmitUpload] methods. If empty, POST is used.
 	CreateUploadMethod string
-	GetUploadMethod    string
+
+	// GetUploadMethod is the HTTP method used to get the upload resource in [Client.GetUpload] method.
+	// If empty, HEAD is used.
+	GetUploadMethod string
 
 	endpoint *url.URL
 }
 
-type DoRequestFunc func(req *http.Request, on1xxResponse func(code int, header textproto.MIMEHeader) error) (*http.Response, error)
+type DoRequestFunc func(*http.Request, func(code int, header textproto.MIMEHeader) error) (*http.Response, error)
 
 type HTTPClient interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
+// GetUpload returns the upload for the given location. The upload may be already finalized or not, depending on the
+// server state.
 func (c Client) GetUpload(location string) (*Upload, error) {
 	method := c.GetUploadMethod
 	if method == "" {
@@ -81,6 +180,16 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	return &upload, nil
 }
 
+// SubmitUpload creates a new upload resource, sends the data to it (if any), and finalizes the upload in one request.
+// On success, returns the finalized upload, and it's guaranteed the server has confirmed all data.
+// If len(data) == 0, the upload is created with empty with length == 0.
+//
+// Content type and content encoding will be attached to the request if they are not empty. The server may ignore them.
+//
+// Before starting the transfer, it's recommended to check data against the server limits returned by
+// [Client.GetServerLimits], because SubmitUpload does not do this. Server may also apply different
+// limits depending on the content type if it's specified. If server rejected the data because
+// of limits violation, SubmitUpload returns [ErrLimitsViolation] error.
 func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (*Upload, error) {
 	resp, upload, validUpload, err := c.createUpload(int64(len(data)), data, contentType, contentEncoding, "?1")
 	defer closeResponseBody(resp)
@@ -112,6 +221,29 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 	return validUpload, err
 }
 
+// InitiateUpload creates a new upload of given length in bytes and sends the data (if any) in one request.
+// On success, returns the unfinalized upload, and server expects more data to be sent.
+//
+// If length is -1, the upload is created with unknown length, that enables the server to reserve the reasonable amount
+// of space for the incoming data until the upload will be finalized or the length will be set by [Upload.SetLength]
+// method.
+//
+// If len(data) == 0, the server just creates the upload with given length. This is useful, for example, when it's
+// needed to know the upload location in advance without starting the data transfer.
+//
+// Content type and content encoding will be attached to the request if they are not empty. The server may ignore them.
+//
+// Before starting the transfer, it's recommended to check data against the server limits returned by
+// [Client.GetServerLimits], because InitiateUpload does not do this. Server may also apply different
+// limits depending on the content type if it's specified. If server rejected the data because
+// of limits violation, InitiateUpload returns [ErrLimitsViolation] error.
+//
+// Note, that transferring the full data length in InitiateUpload does not automatically make the upload complete,
+// you must do this explicitly by [Upload.Finalize] method, or use [Client.SubmitUpload] method instead.
+//
+// On failure, depending on the error nature (e.g. decoding errors), the server might preemptively close the
+// upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadClosed] in the
+// returned error is true, the upload has been marked completed because of this error.
 func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEncoding string) (*Upload, error) {
 	if length < -1 {
 		return nil, fmt.Errorf("invalid length: %d", length)
@@ -148,6 +280,8 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 	return validUpload, err
 }
 
+// CancelUpload cancels the upload at the given location. The server will delete the upload resource and reject any
+// further data transfer attempts to it.
 func (c Client) CancelUpload(location string) error {
 	req, err := c.createRequest(http.MethodDelete, location, dummy1xxCb)
 	if err != nil {
@@ -166,6 +300,10 @@ func (c Client) CancelUpload(location string) error {
 	return nil
 }
 
+// GetServerLimits fetches the default server limits applied to all uploads.
+//
+// Note, that the server may apply different limits to certain uploads depending on their content type if it was
+// specified. To get the upload-specific limits, use [Upload.Limits] method.
 func (c Client) GetServerLimits() (Limits, error) {
 	req, err := c.createRequest(http.MethodOptions, c.endpoint.String(), dummy1xxCb)
 	if err != nil {

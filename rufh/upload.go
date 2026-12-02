@@ -19,15 +19,12 @@ var interimResponseHeaderWhitelist = []string{
 	"Upload-Complete",
 }
 
-// NewUpload creates a bare Upload instance with the given location and client. The location must be a valid URL
-// (absolute or relative).
+// NewUpload returns an Upload for the resource at location, which may be an absolute URL or one relative to
+// the client endpoint. It returns an error if location cannot be parsed.
 //
-// Bare Upload instance does not contain any information about the upload state on the server, such as the current
-// offset, length, limits, or whether the upload is complete. So, performing the write operation will start from
-// the offset 0 and will not check the length or limits.
-//
-// To fetch the upload state from server, call Upload.Reload(). Alternatively, use [Client.GetUpload] to get a
-// fully loaded Upload instance.
+// NewUpload does not contact the server. The returned Upload has Offset 0, unknown length, and no limits, so
+// writes are not validated against the server state. Call [Upload.Reload] to synchronize it, or use
+// [Client.GetUpload] to obtain an already synchronized Upload.
 func NewUpload(location string, client Client) (*Upload, error) {
 	loc, err := url.Parse(location)
 	if err != nil {
@@ -41,67 +38,62 @@ func NewUpload(location string, client Client) (*Upload, error) {
 	}, nil
 }
 
-// Upload represents an upload on the server. It's also used to send the data to the server and control the
-// transfer process. Upload is not intended to be used concurrently.
+// Upload represents an upload and its state on the server. It also contains the low-level API to transfer the
+// data in a single request. For more convenient way to transfer data in chunks, wrap it in [ChunkedWriter].
+// Upload is not intended to be used concurrently.
 //
-// Upload has low-level methods to transfer the data to the server in single request. For more convenient way to
-// transfer data in chunks, wrap it in ChunkedWriter.
+// # Offset synchronization
 //
-// Upload keeps the data offset updated automatically as the data is transferred.
-// But before the first operation the Offset must be synchronized with the offset on the server.
-// The simplest way to do that is to call Upload.Reload method, which fetches the upload state from the server
-// and adopts it to the current Upload instance.
-// Alternatively, use [Client.GetUpload] to get a fully loaded Upload instance. Or to set Offset manually if it's known.
+// Offset is advanced automatically as data is transferred, but before the first transfer it must match the offset
+// on the server, otherwise the transfer fails with [ErrOffsetsNotSynced]. Possible ways to synchronize offsets are:
+//   - call [Upload.Reload] to adopt the server state
+//   - obtain an already synchronized Upload with [Client.GetUpload]
+//   - set Offset manually if it is known in advance
 //
-// Upload has two methods to transfer the data in one request: [Write] just sends the data starting from the Offset,
-// and [Finalize] does the same but also marks the upload as complete on the server. Once upload is marked as complete,
-// the server does not accept the data to this upload anymore.
+// # Data transfer
+//
+// [Upload.Write] appends data at Offset. [Upload.Finalize] does the same and additionally marks the upload as
+// complete in the same request, after which the server rejects any further data. Both methods accept empty data:
+// Write(nil) sends an empty request which does nothing, and Finalize(nil) only completes the upload.
+// Note, writing up to the upload length does not complete the upload automatically, to mark the upload as complete
+// calling the Finalize method is required anyway.
 //
 // Typical usage:
 //
 //	upload, _ := NewUpload(location, client)
-//	upload.Reload() // synchronize the upload with the server
+//	upload.Reload()
 //	io.Copy(upload, data)
-//	upload.Finalize(nil) // mark the upload as complete
-//
-// Both Write and Finalize methods can accept nil data producing the empty request:
-// Write is no-op, and Finalize just marks the upload as complete.
-//
-// The valid approach to send the data in one request and finalize the upload in another one:
-//
-//	upload, _ := NewUpload(location, client)
-//	upload.Write(nil) // empty request, no-op
-//	upload.Write(data)
 //	upload.Finalize(nil)
 //
-// Here is how to send the data and finalize the upload in one request:
+// Sending data and completing the upload in a single request:
 //
 //	upload, _ := NewUpload(location, client)
 //	upload.Finalize(data)
 //
-// Finalizing the Upload with zero length:
+// # Upload length
 //
-//	upload, _ := NewUpload(location, client)
-//	upload.SetLength(0)
-//	upload.Finalize(nil)
+// The length is unknown (-1) by default, which suits streamed data whose size cannot be determined in advance.
+// It may be declared with [Upload.SetLength] at any point before finalization and is sent with the next request,
+// even one without data. Once sent, length cannot be changed.
 //
-// Upload's data length is unknown by default (-1). While it still is unknown, the server reserves the reasonable amount
-// of space and receives the data until the upload is finalized. This is suitable for streamed data transfers when
-// the upload length can't be gathered in advance.
+// When length of upload is unknown, server reserves the reasonable amount of space for the incoming data until
+// the upload will be finalized or the length will be set. Declaring the length is optional: if the upload is
+// finalized with an unknown length, the server derives it from the data received.
 //
-// To set the length, use [SetLength] method. Length can be set in any moment, even just before finalizing the upload.
-// Once set, the length cannot be changed, and it will be sent to the server in the next data request, even in empty one.
-// Setting the length is optional -- finalizing the upload with unknown length enables the server to automatically
-// calculate its length based on the data transferred before.
+// # Progress reporting
 //
-// Note, that filling the upload with data up to its length does not automatically make the upload complete, calling
-// Finalize method is mandatory.
+// While processing a request, the server may report progress through [interim (1xx) responses] before sending the
+// final response. OnOffsetChange is called on each such update including the offset reported in the final response.
 //
-// While processing the data from request, server may be capable to asynchronously notify its progress sending
-// the [Interim HTTP responses] in the same HTTP connection before returning the final response. To get such updates
-// use the OnOffsetChange callback.
+// # Locations
 //
-// [Interim HTTP responses]: https://httpwg.org/specs/rfc9110.html#status.1xx
+// Before finalization, the upload is addressed by [Upload.ResumableLocation]. Once the upload becomes complete by
+// [Upload.Finalize] or [Client.SubmitUpload], the server may want to report the new location of the uploaded data,
+// which is returned by [Upload.FinalizedLocation]. For example, if the resumable uploads is served by an
+// application server, the finalized location might point to a separate storage service where the uploaded data is hosted.
+// To get just the "current location" regardless of upload state, use [Upload.Location].
+//
+// [interim (1xx) responses]: https://httpwg.org/specs/rfc9110.html#status.1xx
 type Upload struct {
 	// Offset is the current offset of the upload on the server. It is updated automatically as the data is
 	// transferred to the server. It must be synchronized with the server before the first data transfer,
@@ -122,17 +114,39 @@ type Upload struct {
 	length            int64
 	complete          bool
 
-	client Client
+	lengthSent bool
+	client     Client
 }
 
-// Write sends p to the server in a single request, starting at the current offset.
-// It returns the number of bytes the server has accepted. After the call, the Offset field is incremented by len(p).
-// Write does not mark the upload as complete, use [Finalize] method for that.
+// Write appends p to the upload at the current Offset in a single request.
+// Write does not mark the upload as complete, use [Upload.Finalize] for that.
 //
-// If len(p) == 0, Write sends an empty request, which is a no-op.
+// Before sending the request, Write validates the data against the limits if they are known and returns
+// [ErrLimitsViolation] if the data does not satisfy them. In this case you must adjust the data to satisfy the limits.
+// To fetch and populate the upload limits, use Reload method.
+// Note, that limits applied to the upload may differ from the server's global limits.
 //
-// If Offset is not synchronized with the offset on the server side, Write returns [ErrOffsetsNotSynced] error.
-// Call Reload method before retrying the transfer.
+// Before the first transfer, Offset field must be equal to the server offset. If they not, Write returns
+// [ErrOffsetsNotSynced]. To synchronize the offsets, use Reload method.
+//
+// If len(p) == 0, Write sends an empty request, which is a no-op. This may be useful, for example, to set the length
+// of the upload of unknown length without sending any data:
+//
+//	upload, _ := client.CreateUpload(-1, nil, "", "")
+//	//...
+//	upload.SetLength(123456)
+//	upload.Write(nil) // sends an empty request setting the length to 123456
+//
+// On success, it's guaranteed the server has confirmed all of p. In this case, Write returns len(p), and Offset
+// is advanced by len(p).
+//
+// On failure, Write returns the number of bytes the server confirmed through interim (1xx) responses before the error
+// occurred, and Offset is advanced accordingly. Because the server may have persisted more data than it reported,
+// n is a lower bound. It's recommended to call [Upload.Reload] to resynchronize Offset before retrying.
+//
+// On failure, depending on the error nature (e.g. decoding errors), the server might preemptively close the
+// upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadClosed] in the
+// returned error is true, the upload has been marked completed because of this error.
 func (u *Upload) Write(p []byte) (n int, err error) {
 	if u.complete {
 		return 0, fmt.Errorf("upload is already complete")
@@ -164,6 +178,27 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 	return advance, nil
 }
 
+// Finalize appends p to the upload at the current Offset (like Write) and marks the upload as completed at
+// the end in the same request.
+//
+// Before sending the request, Finalize validates the data against the limits if they are known and returns
+// [ErrLimitsViolation] if the data does not satisfy them (except for minimum append size limit).
+// In this case you must adjust the data to satisfy the limits. To fetch and populate the upload limits, use Reload method.
+// Note, that limits applied to the upload may differ from the server's global limits.
+//
+// Before the first transfer, Offset field must be equal to the server offset. If they not, Finalize returns
+// [ErrOffsetsNotSynced]. To synchronize the offsets, use Reload method.
+//
+// If len(p) == 0, Finalize sends an empty request, which is a no-op.
+//
+// On success, it's guaranteed the server has confirmed all of p and the upload is marked as completed.
+// In this case, Finalize returns len(p), and Offset is advanced by len(p).
+//
+// On failure, Finalize returns the number of bytes the server confirmed through interim (1xx) responses before
+// the error occurred, and Offset is advanced accordingly. Because the server may have persisted more data than
+// it reported, n is a lower bound. Also, the error means that the upload might not have been finalized and the
+// transfer should be resumed, check [Upload.Finalized] to be sure.
+// It's recommended to call [Upload.Reload] to resynchronize Offset before retrying.
 func (u *Upload) Finalize(p []byte) (n int, err error) {
 	if u.complete {
 		return 0, fmt.Errorf("upload is already complete")
@@ -208,6 +243,13 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 	return advance, nil
 }
 
+// Reload fetches the current upload state from the server and adopts it, replacing the Offset, length, limits,
+// and completion status of u. It returns the new Offset.
+//
+// Use Reload to synchronize a bare Upload created by [NewUpload] before the first transfer, or to resynchronize
+// Offset after a failed [Upload.Write] or [Upload.Finalize]. OnOffsetChange is not called.
+//
+// On error, u is left unchanged.
 func (u *Upload) Reload() (int64, error) {
 	res, err := u.client.GetUpload(u.resumableLocation.String())
 	if err != nil {
@@ -222,10 +264,16 @@ func (u *Upload) Reload() (int64, error) {
 	return u.Offset, nil
 }
 
+// Loaded returns true if the upload state is loaded from the server.
 func (u Upload) Loaded() bool {
 	return u.limits != nil
 }
 
+// Seek moves the current stream offset to the given position, interpreted according to whence:
+// io.SeekStart means relative to the start of the upload, io.SeekCurrent to the current offset and io.SeekEnd to the
+// end of the upload. It returns the new offset.
+//
+// Note that this only sets the local Offset variable without affecting the offset on the server.
 func (u *Upload) Seek(offset int64, whence int) (int64, error) {
 	var newOffset int64
 
@@ -253,30 +301,48 @@ func (u *Upload) Seek(offset int64, whence int) (int64, error) {
 	return newOffset, nil
 }
 
+// Length returns the length has been defined for the upload. If the length is unknown (default value), it returns -1.
 func (u Upload) Length() int64 {
 	return u.length
 }
 
-func (u *Upload) SetLength(size int64) error {
-	if size < -1 {
-		return fmt.Errorf("invalid length: %d", size)
+// SetLength sets the total length of the upload in bytes. A length of -1 means the length is unknown.
+//
+// SetLength does not contact the server immediately. Instead, the length is attached to the next request
+// issued by [Upload.Write] or [Upload.Finalize], including a request with no data. An unknown length is never sent.
+//
+// SetLength may be called any number of times until the length has been sent to the server. After that, the length
+// is fixed and SetLength returns an error.
+//
+// If the upload limits are known, SetLength validates length against them and returns [ErrLimitsViolation] if it
+// is out of range. To fetch the limits, use [Upload.Reload].
+func (u *Upload) SetLength(length int64) error {
+	if length < -1 {
+		return fmt.Errorf("invalid length: %d", length)
 	}
-	if u.length != -1 {
-		return fmt.Errorf("length is already set")
+	if u.lengthSent {
+		return fmt.Errorf("length has been already sent to the server")
 	}
 	if u.limits != nil {
-		if u.limits.MaxSize != nil && size > *u.limits.MaxSize {
+		if u.limits.MaxSize != nil && length > *u.limits.MaxSize {
 			return newError(ErrLimitsViolation, nil, fmt.Errorf("length exceeds maximum size %d", *u.limits.MaxSize))
 		}
-		if size < u.limits.MinSize {
+		if length < u.limits.MinSize {
 			return newError(ErrLimitsViolation, nil, fmt.Errorf("length is smaller than minimum size %d", u.limits.MinSize))
 		}
 	}
 
-	u.length = size
+	u.length = length
 	return nil
 }
 
+// ResumableLocation returns the URL of the upload resource that accepts resumable upload requests while the
+// upload is not finalized.
+//
+// The URL may be absolute or relative. It may be empty if the upload has been created already finalized
+// (e.g. by [Client.SubmitUpload]).
+//
+// See [Upload.Location] to simply get the "current data location".
 func (u Upload) ResumableLocation() string {
 	if u.resumableLocation == nil {
 		return ""
@@ -284,10 +350,25 @@ func (u Upload) ResumableLocation() string {
 	return u.resumableLocation.String()
 }
 
+// FinalizedLocation returns the URL of the uploaded data if the server explicitly reported it on upload finalization.
+// It may be different from the resumable location, for example, if the uploaded data is hosted by a dedicated storage
+// service.
+//
+// The URL may be absolute or relative. It is empty if the upload is not finalized yet or the server did not report
+// a location in finalization response.
+//
+// See [Upload.Location] to simply get the "current data location".
 func (u Upload) FinalizedLocation() string {
 	return u.finalizedLocation
 }
 
+// Location returns the current location of the uploaded data. This will be the URL accepting resumable upload requests
+// while the upload is not finalized. Once the upload is finalized, it may be the same URL or a different one if
+// the server explicitly reported it in the finalization response.
+//
+// The URL may be absolute or relative. It may be empty if the upload does not have any location, for example, if the
+// upload has been created already finalized (e.g. by [Client.SubmitUpload]) and the server did not provide a location
+// to the uploaded data.
 func (u Upload) Location() string {
 	if u.finalizedLocation != "" {
 		return u.finalizedLocation
@@ -298,14 +379,14 @@ func (u Upload) Location() string {
 	return ""
 }
 
-func (u Upload) Limits() (Limits, bool) {
-	if u.limits == nil {
-		return Limits{}, false
-	}
-	return *u.limits, true
+// Limits returns the upload limits if they are known, or nil otherwise. To fetch the limits from the server,
+// use [Upload.Reload].
+func (u Upload) Limits() *Limits {
+	return u.limits
 }
 
-func (u Upload) IsComplete() bool {
+// Finalized returns true if the upload has been marked as complete on the server.
+func (u Upload) Finalized() bool {
 	return u.complete
 }
 
@@ -324,6 +405,9 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 	req.Header.Set("Upload-Offset", strconv.FormatInt(u.Offset, 10))
 	req.Header.Set("Upload-Complete", uploadComplete)
 
+	if u.length >= 0 {
+		u.lengthSent = true
+	}
 	resp, err := u.client.sendData(p, u.length, req, u)
 	defer closeResponseBody(resp)
 	// Offset change received from interim responses (if any)
