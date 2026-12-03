@@ -10,6 +10,21 @@ import (
 )
 
 var (
+	// ErrOffsetsNotSynced indicates that [Upload.Offset] does not match the offset on the server.
+	// This error may occur when sending the data from the start to the upload that already contains some data.
+	// Or when the server has accepted data, but its response was lost.
+	//
+	// To fix this error, call [Upload.Reload] method or fetch the upload by [Client.GetUpload], and try again.
+	ErrOffsetsNotSynced = Error{msg: "offsets not synced"}
+
+	// ErrLimitsViolation occurs when trying to send the data that does not fit into the server limits.
+	// This error may originate either from the preliminary local validation or from the server response.
+	// Once this error occurs, adjust the data size to fit the limits and retry.
+	ErrLimitsViolation = Error{msg: "limits violation"}
+
+	// ErrUploadDoesNotExist indicates that the upload does not exist.
+	ErrUploadDoesNotExist = Error{msg: "upload does not exist"}
+
 	// ErrProtocol is a general error that is returned when an otherwise successful server response contains malformed data.
 	// This error may indicate that the server does not support resumable uploads, or server misbehaves.
 	ErrProtocol = Error{msg: "protocol error"}
@@ -18,18 +33,6 @@ var (
 	// This error may indicate that the server does not support resumable uploads, or the response is originated
 	// by a proxy server or CDN.
 	ErrUnexpectedResponse = Error{msg: "unexpected response"}
-
-	// ErrLimitsViolation occurs when trying to send the data that does not fit into the server limits.
-	// This error may originate either from the preliminary local validation or from the server response.
-	// Once this error occurs, adjust the data size to fit the limits and retry.
-	ErrLimitsViolation = Error{msg: "limits violation"}
-
-	// ErrOffsetsNotSynced indicates that [Upload.Offset] does not match the offset on the server.
-	// This error may occur when sending the data from the start to the upload that already contains some data.
-	// Or when the server has accepted data, but its response was lost.
-	//
-	// To fix this error, call [Upload.Reload] method or fetch the upload by [Client.GetUpload], and try again.
-	ErrOffsetsNotSynced = Error{msg: "offsets not synced"}
 )
 
 // bodyReadLimit is the maximum number of the response body bytes included in an error message

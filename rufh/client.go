@@ -143,6 +143,8 @@ type HTTPClient interface {
 
 // GetUpload returns the upload for the given location. The upload may be already finalized or not, depending on the
 // server state.
+//
+// If the upload does not exist on the server, GetUpload returns [ErrUploadDoesNotExist].
 func (c Client) GetUpload(location string) (*Upload, error) {
 	method := c.GetUploadMethod
 	if method == "" {
@@ -159,7 +161,10 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	}
 	defer closeResponseBody(resp)
 
-	if resp.StatusCode >= 400 {
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, newError(ErrUploadDoesNotExist, resp, nil)
+	case resp.StatusCode >= 400:
 		return nil, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
@@ -282,6 +287,8 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 
 // CancelUpload cancels the upload at the given location. The server will delete the upload resource and reject any
 // further data transfer attempts to it.
+//
+// If the upload does not exist on the server, CancelUpload returns [ErrUploadDoesNotExist].
 func (c Client) CancelUpload(location string) error {
 	req, err := c.createRequest(http.MethodDelete, location, dummy1xxCb)
 	if err != nil {
@@ -294,7 +301,10 @@ func (c Client) CancelUpload(location string) error {
 	}
 	defer closeResponseBody(resp)
 
-	if resp.StatusCode >= 400 {
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return newError(ErrUploadDoesNotExist, resp, nil)
+	case resp.StatusCode >= 400:
 		return newError(ErrUnexpectedResponse, resp, nil)
 	}
 	return nil

@@ -147,6 +147,8 @@ type Upload struct {
 // On failure, depending on the error nature (e.g. decoding errors), the server might preemptively close the
 // upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadClosed] in the
 // returned error is true, the upload has been marked completed because of this error.
+//
+// If the upload does not exist on the server, Write returns [ErrUploadDoesNotExist].
 func (u *Upload) Write(p []byte) (n int, err error) {
 	if u.complete {
 		return 0, fmt.Errorf("upload is already complete")
@@ -199,6 +201,8 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 // it reported, n is a lower bound. Also, the error means that the upload might not have been finalized and the
 // transfer should be resumed, check [Upload.Finalized] to be sure.
 // It's recommended to call [Upload.Reload] to resynchronize Offset before retrying.
+//
+// If the upload does not exist on the server, Finalize returns [ErrUploadDoesNotExist].
 func (u *Upload) Finalize(p []byte) (n int, err error) {
 	if u.complete {
 		return 0, fmt.Errorf("upload is already complete")
@@ -249,6 +253,7 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 // Use Reload to synchronize a bare Upload created by [NewUpload] before the first transfer, or to resynchronize
 // Offset after a failed [Upload.Write] or [Upload.Finalize]. OnOffsetChange is not called.
 //
+// If the upload does not exist on the server, Reload returns [ErrUploadDoesNotExist].
 // On error, u is left unchanged.
 func (u *Upload) Reload() (int64, error) {
 	res, err := u.client.GetUpload(u.resumableLocation.String())
@@ -306,13 +311,16 @@ func (u Upload) Length() int64 {
 	return u.length
 }
 
-// SetLength sets the total length of the upload in bytes. A length of -1 means the length is unknown.
+// SetLength sets the total length of the unfinalized upload in bytes.
 //
-// SetLength does not contact the server immediately. Instead, the length is attached to the next request
-// issued by [Upload.Write] or [Upload.Finalize], including a request with no data. An unknown length is never sent.
+// SetLength just assigns the value locally, without contacting the server. Length will be actually sent only in the
+// next data transfer request. Once the length has been sent to the server, it is fixed and cannot be changed.
+// Length -1 is never sent.
 //
-// SetLength may be called any number of times until the length has been sent to the server. After that, the length
-// is fixed and SetLength returns an error.
+// To send the length to the server right away without making other changes, call [Upload.Write] without the data:
+//
+//	upload.SetLength(123456)
+//	upload.Write(nil) // sends an empty request setting the length to 123456
 //
 // If the upload limits are known, SetLength validates length against them and returns [ErrLimitsViolation] if it
 // is out of range. To fetch the limits, use [Upload.Reload].
@@ -419,6 +427,8 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
 		return resp, advance, newError(ErrLimitsViolation, resp, fmt.Errorf("data is too large"))
+	case resp.StatusCode == http.StatusNotFound:
+		return resp, advance, newError(ErrUploadDoesNotExist, resp, nil)
 	case resp.StatusCode == http.StatusConflict:
 		if v := resp.Header.Get("Upload-Offset"); v != "" {
 			offset, err := strconv.ParseInt(v, 10, 64)
