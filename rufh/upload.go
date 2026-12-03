@@ -147,6 +147,9 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 	if u.complete {
 		return 0, fmt.Errorf("upload is already complete")
 	}
+	if u.resumableLocation == nil {
+		return 0, fmt.Errorf("empty resumable location")
+	}
 	if u.length >= 0 {
 		if u.Offset+int64(len(p)) > u.length {
 			return 0, fmt.Errorf("write exceeds upload length")
@@ -203,6 +206,9 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 	if u.complete {
 		return 0, fmt.Errorf("upload is already complete")
 	}
+	if u.resumableLocation == nil {
+		return 0, fmt.Errorf("empty resumable location")
+	}
 	if u.length >= 0 {
 		if u.Offset+int64(len(p)) > u.length {
 			return 0, fmt.Errorf("write exceeds upload length")
@@ -254,6 +260,9 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 // If the upload does not exist on the server, Reload returns [ErrUploadDoesNotExist].
 // On error, u is left unchanged.
 func (u *Upload) Reload() (int64, error) {
+	if u.resumableLocation == nil {
+		return 0, fmt.Errorf("empty resumable location")
+	}
 	res, err := u.client.GetUpload(u.resumableLocation.String())
 	if err != nil {
 		return 0, err
