@@ -387,24 +387,24 @@ var _ = Describe("Error", func() {
 		})
 	})
 
-	Context("UploadClosed", func() {
+	Context("UploadFinalized", func() {
 		It("should return false if response is nil", func() {
-			Ω(newError(ErrUnexpectedResponse, nil, errors.New("boom")).UploadClosed()).Should(BeFalse())
+			Ω(newError(ErrUnexpectedResponse, nil, errors.New("boom")).UploadFinalized()).Should(BeFalse())
 		})
 		It("should return false for a bare sentinel", func() {
-			Ω(ErrUnexpectedResponse.UploadClosed()).Should(BeFalse())
+			Ω(ErrUnexpectedResponse.UploadFinalized()).Should(BeFalse())
 		})
 		It("should return false if the response has no headers", func() {
 			resp := testResponse(http.StatusBadRequest, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
 			Ω(resp.Header).Should(BeNil())
-			Ω(newError(ErrUnexpectedResponse, resp, nil).UploadClosed()).Should(BeFalse())
+			Ω(newError(ErrUnexpectedResponse, resp, nil).UploadFinalized()).Should(BeFalse())
 		})
 		DescribeTable("should report whether the response carries Upload-Complete: ?1",
 			func(status int, header http.Header, expect bool) {
 				resp := testResponse(status, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
 				resp.Header = header
 
-				Ω(newError(ErrUnexpectedResponse, resp, nil).UploadClosed()).Should(Equal(expect))
+				Ω(newError(ErrUnexpectedResponse, resp, nil).UploadFinalized()).Should(Equal(expect))
 			},
 			Entry("true value", http.StatusBadRequest, http.Header{"Upload-Complete": {"?1"}}, true),
 			Entry("true value on a server error", http.StatusInternalServerError, http.Header{"Upload-Complete": {"?1"}}, true),
@@ -425,7 +425,7 @@ var _ = Describe("Error", func() {
 			Ω(err).ShouldNot(HaveOccurred())
 			defer resp.Body.Close()
 
-			Ω(newError(ErrUnexpectedResponse, resp, nil).UploadClosed()).Should(BeTrue())
+			Ω(newError(ErrUnexpectedResponse, resp, nil).UploadFinalized()).Should(BeTrue())
 		})
 		It("should not depend on the original response after the error is built", func() {
 			resp := testResponse(http.StatusBadRequest, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
@@ -433,7 +433,7 @@ var _ = Describe("Error", func() {
 			err := newError(ErrUnexpectedResponse, resp, nil)
 
 			resp.Header = http.Header{"Upload-Complete": {"?0"}}
-			Ω(err.UploadClosed()).Should(BeTrue())
+			Ω(err.UploadFinalized()).Should(BeTrue())
 		})
 		It("should be reachable through errors.As on a wrapped error", func() {
 			resp := testResponse(http.StatusBadRequest, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
@@ -442,7 +442,7 @@ var _ = Describe("Error", func() {
 
 			var target Error
 			Ω(errors.As(err, &target)).Should(BeTrue())
-			Ω(target.UploadClosed()).Should(BeTrue())
+			Ω(target.UploadFinalized()).Should(BeTrue())
 		})
 	})
 })

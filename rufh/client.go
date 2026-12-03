@@ -188,9 +188,9 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	return &upload, nil
 }
 
-// SubmitUpload creates a new upload resource, sends the data to it (if any), and finalizes the upload in one request.
-// On success, returns the finalized Upload or nil (see below), which means the server has created an upload and
-// confirmed all data sent in the request.
+// SubmitUpload creates a new upload resource, sends the data to it (if any), and marks the upload as complete
+// (finalizes) in one request. On success, returns the finalized Upload or nil (see below), which means the server
+// has created an upload and confirmed all data sent in the request.
 //
 // If len(data) == 0, the upload is created empty with length == 0.
 //
@@ -272,20 +272,20 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 // confirmed all data sent in the request and the upload is resumable.
 //
 // On failure, InitiateUpload returns the Upload if server confirmed it created the upload, but encountered an error
-// before the operation was finished. In this case, Upload may be resumed if it was not marked as complete.
-// Otherwise, if server encountered an early fatal error before the upload was created, InitiateUpload returns nil
-// and the error, since it's nothing to resume.
+// before the operation was finished. In this case, Upload may be resumed if it was not marked as complete by server
+// because of this error. Otherwise, if server encountered an early fatal error before the upload was created,
+// InitiateUpload returns nil and the error, since it's nothing to resume.
 //
 // Before starting the transfer, it's recommended to check data against the server limits returned by
 // [Client.GetServerLimits], because InitiateUpload does not do this. Server may also apply different
 // limits depending on the content type if it's specified. If server rejected the data because
 // of limits violation, InitiateUpload returns [ErrLimitsViolation] error.
 //
-// Note, that transferring the full data length in InitiateUpload does not automatically make the upload complete,
+// Note, that transferring the full data length in InitiateUpload does not automatically finalize the upload,
 // you must do this explicitly by [Upload.Finalize] method, or use [Client.SubmitUpload] method instead.
 //
 // On failure, depending on the error nature (e.g. decoding errors), the server might preemptively close the
-// upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadClosed] in the
+// upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadFinalized] in the
 // returned error is true, the upload has been marked completed because of this error.
 func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEncoding string) (*Upload, error) {
 	var resumableUpload *Upload

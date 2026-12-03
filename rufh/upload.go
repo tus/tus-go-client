@@ -93,6 +93,12 @@ func NewUpload(location string, client Client) (*Upload, error) {
 // application server, the finalized location might point to a separate storage service where the uploaded data is hosted.
 // To get just the "current location" regardless of upload state, use [Upload.Location].
 //
+// # Completed state
+//
+// A completed upload accepts no further data. An upload normally becomes complete through [Upload.Finalize], but
+// the server may also complete it on its own, for example when it fails to decode the request content.
+// Completion is permanent. Use [Upload.Completed] to check the state.
+//
 // [interim (1xx) responses]: https://httpwg.org/specs/rfc9110.html#status.1xx
 type Upload struct {
 	// Offset is the current offset of the upload on the server. It is updated automatically as the data is
@@ -119,7 +125,7 @@ type Upload struct {
 }
 
 // Write appends p to the upload at the current Offset in a single request.
-// Write does not mark the upload as complete, use [Upload.Finalize] for that.
+// Write does not finalize the upload, use [Upload.Finalize] for that.
 //
 // Before sending the request, Write validates the data against the limits if they are known and returns
 // [ErrLimitsViolation] if the data does not satisfy them. In this case you must adjust the data to satisfy the limits.
@@ -139,7 +145,7 @@ type Upload struct {
 // n is a lower bound. It's recommended to call [Upload.Reload] to resynchronize Offset before retrying.
 //
 // On failure, depending on the error nature (e.g. decoding errors), the server might preemptively close the
-// upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadClosed] in the
+// upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadFinalized] in the
 // returned error is true, the upload has been marked completed because of this error.
 //
 // If the upload does not exist on the server, Write returns [ErrUploadDoesNotExist].
@@ -198,7 +204,7 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 // On failure, Finalize returns the number of bytes the server confirmed through interim (1xx) responses before
 // the error occurred, and Offset is advanced accordingly. Because the server may have persisted more data than
 // it reported, n is a lower bound. Also, the error means that the upload might not have been finalized and the
-// transfer should be resumed, check [Upload.Finalized] to be sure.
+// transfer should be resumed, check [Upload.Completed] to be sure.
 // It's recommended to call [Upload.Reload] to resynchronize Offset before retrying.
 //
 // If the upload does not exist on the server, Finalize returns [ErrUploadDoesNotExist].
@@ -398,8 +404,9 @@ func (u Upload) Limits() *Limits {
 	return u.limits
 }
 
-// Finalized returns true if the upload has been marked as complete on the server.
-func (u Upload) Finalized() bool {
+// Completed returns true if the upload is in completed state, which is either because it was finalized by
+// client or forcibly marked as complete by the server because of some error.
+func (u Upload) Completed() bool {
 	return u.complete
 }
 

@@ -99,12 +99,12 @@ func (e Error) StatusCode() int {
 	return 0
 }
 
-// UploadClosed reports whether the server marked the upload as complete in the error response, which it may do
-// when it cannot process the request data (for example, due to a content decoding failure) or for internal reasons.
-// A closed upload accepts no further data and must not be retried or resumed.
+// UploadFinalized reports whether the server forcibly marked the upload as completed (finalized) because of this error,
+// which can happen when the server cannot process the request data (e.g. due to a content decoding failure) or
+// for internal reasons. If true, the upload accepts no further data and must not be retried or resumed.
 //
-// UploadClosed returns false if e carries no response.
-func (e Error) UploadClosed() bool {
+// UploadFinalized returns false if e carries no response.
+func (e Error) UploadFinalized() bool {
 	if e.resp == nil {
 		return false
 	}
