@@ -459,7 +459,7 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 			return resp, advance, newError(ErrOffsetsNotSynced, resp, fmt.Errorf("offsets sent=%d, received=%d", oldOffset, offset))
 		}
 		fallthrough
-	case resp.StatusCode >= 400:
+	case resp.StatusCode >= 300:
 		return resp, advance, newError(ErrUnexpectedResponse, resp, nil)
 	}
 

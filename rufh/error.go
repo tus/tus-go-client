@@ -34,7 +34,7 @@ var (
 
 	// ErrUnexpectedResponse is a general error that returned when the server has responded with an unexpected status code.
 	// This error may indicate that the server does not support resumable uploads, or the response is originated
-	// by a proxy server or CDN.
+	// by a proxy server or CDN. This also includes the 3xx redirect responses that are not handled by the client automatically.
 	ErrUnexpectedResponse = Error{msg: "unexpected response"}
 )
 

@@ -66,10 +66,38 @@ func NewClient(endpoint *url.URL) (*Client, error) {
 // Client manages the uploads using the [Resumable Uploads for HTTP] protocol. It provides the basic methods to
 // create, cancel the uploads, and also to get the server limits.
 //
-// Client itself is not intended to upload the data to the resumable upload resources, use [Upload] and [ChunkedWriter]
-// for that.
-//
 // Client is safe for concurrent use by multiple goroutines.
+//
+// # Timeouts
+//
+// [http.DefaultClient] has no timeout, so a request to an unresponsive server may block indefinitely.
+// Set [Client.Client] with custom timeout to bound each request, including reading the response body:
+//
+//	client.Client = &http.Client{Timeout: 30 * time.Second}
+//
+// Per-request deadlines can be set in [Client.DoRequest] callback. *Do not lose the request context* or use the
+// [httptrace.ClientTrace] to handle the interim responses, see [Client.DoRequest] docs for details:
+//
+//	client.DoRequest = func(req *http.Request, _ func(int, textproto.MIMEHeader) error) (*http.Response, error) {
+//		ctx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
+//		defer cancel()
+//		return http.DefaultClient.Do(req.WithContext(ctx))
+//	}
+//
+// Note, that in this example the context is canceled before the response body is read, so the body will not get
+// to the [Error.Response] if the request fails.
+//
+// # Redirects
+//
+// [http.Client] follows up to 10 redirects by default, and this library does not change this behavior. However,
+// the protocol discourages redirects, so if it's needed to disable them, the standard way is to use
+// [http.Client.CheckRedirect]:
+//
+//	client.Client = &http.Client{
+//		CheckRedirect: func(*http.Request, []*http.Request) error {
+//			return http.ErrUseLastResponse
+//		},
+//	}
 //
 // [Resumable Uploads for HTTP]: https://datatracker.ietf.org/doc/draft-ietf-httpbis-resumable-upload/
 type Client struct {
@@ -77,22 +105,24 @@ type Client struct {
 	// They may be used for authentication, cache control, etc.
 	ExtraHeaders http.Header
 
-	// DoRequest is called on every request, that sends a prepared [http.Request] and interim response handler callback
-	// passed as arguments, and returns the [http.Response].
+	// DoRequest, if set, sends every request made by Client and its uploads. It receives the prepared request
+	// and a handler for interim (1xx) responses, and returns the server response.
+	// Client automatically drains and closes the response body if it was not closed in the DoRequest code.
+	// If nil, the library uses the Client field or [http.DefaultClient].
 	//
-	// Because the protocol uses the [Interim HTTP responses], the callback code must be able to work with them.
+	// Because the protocol relies on [Interim HTTP responses], the HTTP client code must be able to work with them.
 	// The provided [http.Request] is already has attached the [httptrace.ClientTrace] to its context, so the
 	// standard [http.Client] will handle the interim responses automatically.
 	//
-	// If callback code just uses the passed request, the code is simple, just don't lose the request's context:
+	// If DoRequest code uses the passed request, the code is simple, just don't lose the request's context:
 	//
 	//  client.DoRequest := func(req *http.Request, _ func(code int, header textproto.MIMEHeader) error) (*http.Response, error) {
 	//      req = req.WithContext(context.WithValue(req.Context(), "my-key", "my-value"))
 	//      return http.DefaultClient.Do(req)
 	//  }
 	//
-	// However, if code handles the interim responses or reconstructs the request, it must use the passed second
-	// parameter. The standard [http.Client] uses the [httptrace.ClientTrace] for catch interim responses. So, the
+	// However, if DoRequest handles the interim responses or reconstructs the request, it must use the passed second
+	// parameter. The standard [http.Client] uses the [httptrace.ClientTrace] to catch the interim responses. So, the
 	// simple code collecting the metrics may look like this:
 	//
 	//  client.DoRequest := func(req *http.Request, on1xx func(code int, header textproto.MIMEHeader) error) (*http.Response, error) {
@@ -111,8 +141,7 @@ type Client struct {
 	//      return resp, err
 	//  }
 	//
-	// DoRequest code callback must be safe for concurrent use by multiple goroutines.
-	// If nil, the library uses the Client field or [http.DefaultClient].
+	// DoRequest code must be safe for concurrent use by multiple goroutines.
 	//
 	// DoRequest may be used for testing, logging, collecting the metrics, shaping the connection speed,
 	// modifying the request before sending, etc.
@@ -167,7 +196,7 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, newError(ErrUploadDoesNotExist, resp, nil)
-	case resp.StatusCode >= 400:
+	case resp.StatusCode >= 300:
 		return nil, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
@@ -204,10 +233,10 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 //   - `upload == nil && err == nil` -- the server confirmed it wrote the data and finalized the upload, but didn't
 //     provide any additional information
 //   - `upload != nil && err == nil` -- the server confirmed it wrote the data and finalized the upload, but
-//     additionally provided the location of the upload resource and other information, such as the upload limits
+//     additionally provided at least the location of the upload resource
 //   - `upload == nil && err != nil` -- the server encountered a fatal error, upload cannot be resumed
-//   - `upload != nil && err != nil` -- connection error or the server encountered an error before the upload was
-//     finalized, upload may be resumed
+//   - `upload != nil && err != nil` -- connection error or the server has started the operation but encountered an
+//     error before the upload was finalized, upload may be resumed
 //
 // So, the common usage pattern is:
 //
@@ -352,7 +381,7 @@ func (c Client) CancelUpload(location string) error {
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return newError(ErrUploadDoesNotExist, resp, nil)
-	case resp.StatusCode >= 400:
+	case resp.StatusCode >= 300:
 		return newError(ErrUnexpectedResponse, resp, nil)
 	}
 	return nil
@@ -374,7 +403,7 @@ func (c Client) GetServerLimits() (Limits, error) {
 	}
 	defer closeResponseBody(resp)
 
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode >= 300 {
 		return Limits{}, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
@@ -420,7 +449,7 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
 		return resp, upload, newError(ErrLimitsViolation, resp, fmt.Errorf("data is too large"))
-	case resp.StatusCode >= 400:
+	case resp.StatusCode >= 300:
 		return resp, upload, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
@@ -437,6 +466,9 @@ func (c Client) sendData(data []byte, length int64, req *http.Request, upload *U
 	req.ContentLength = int64(len(data))
 	if len(data) > 0 {
 		req.Body = io.NopCloser(bytes.NewReader(data))
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(data)), nil
+		}
 	} else {
 		req.Body = http.NoBody
 	}
