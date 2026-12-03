@@ -129,13 +129,7 @@ type Upload struct {
 // Before the first transfer, Offset field must be equal to the server offset. If they not, Write returns
 // [ErrOffsetsNotSynced]. To synchronize the offsets, use Reload method.
 //
-// If len(p) == 0, Write sends an empty request, which is a no-op. This may be useful, for example, to set the length
-// of the upload of unknown length without sending any data:
-//
-//	upload, _ := client.CreateUpload(-1, nil, "", "")
-//	//...
-//	upload.SetLength(123456)
-//	upload.Write(nil) // sends an empty request setting the length to 123456
+// If len(p) == 0, Write sends an empty request, which is a no-op.
 //
 // On success, it's guaranteed the server has confirmed all of p. In this case, Write returns len(p), and Offset
 // is advanced by len(p).
@@ -172,6 +166,8 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 	if err != nil {
 		return advance, err
 	}
+
+	/* 2xx, 3xx response */
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
 		return advance, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
@@ -224,6 +220,8 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 	if err != nil {
 		return advance, err
 	}
+
+	/* 2xx, 3xx response */
 
 	// Upload is complete regardless the Upload-Complete header in the response
 	u.complete = true
@@ -374,9 +372,7 @@ func (u Upload) FinalizedLocation() string {
 // while the upload is not finalized. Once the upload is finalized, it may be the same URL or a different one if
 // the server explicitly reported it in the finalization response.
 //
-// The URL may be absolute or relative. It may be empty if the upload does not have any location, for example, if the
-// upload has been created already finalized (e.g. by [Client.SubmitUpload]) and the server did not provide a location
-// to the uploaded data.
+// The URL may be absolute or relative. If empty, the upload should be considered invalid.
 func (u Upload) Location() string {
 	if u.finalizedLocation != "" {
 		return u.finalizedLocation
@@ -422,6 +418,11 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 	advance := int(u.Offset - oldOffset)
 	if err != nil {
 		return nil, advance, err
+	}
+
+	// Server notifies in the error response that it forcibly finalized the upload which was caused by this request
+	if resp.StatusCode >= 400 && resp.Header.Get("Upload-Complete") == "?1" {
+		u.complete = true
 	}
 
 	switch {

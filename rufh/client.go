@@ -44,7 +44,6 @@ import (
 	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
-	"slices"
 )
 
 const (
@@ -174,8 +173,12 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	}
 
 	upload := Upload{client: c, resumableLocation: loc}
-	headers := []string{"Upload-Complete", "Upload-Length", "Upload-Limit", "Upload-Offset"}
-	if err := processResponseHeaders(resp, headers, []string{"Upload-Offset"}, &upload); err != nil {
+	for _, h := range []string{"Upload-Complete", "Upload-Length", "Upload-Limit"} {
+		if err := processResponseHeader(resp, h, false, &upload); err != nil {
+			return nil, newError(ErrProtocol, resp, err)
+		}
+	}
+	if err := processResponseHeader(resp, "Upload-Offset", true, &upload); err != nil {
 		return nil, newError(ErrProtocol, resp, err)
 	}
 	if resp.Header.Get("Upload-Length") == "" {
@@ -186,20 +189,49 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 }
 
 // SubmitUpload creates a new upload resource, sends the data to it (if any), and finalizes the upload in one request.
-// On success, returns the finalized upload, and it's guaranteed the server has confirmed all data.
-// If len(data) == 0, the upload is created with empty with length == 0.
+// On success, returns the finalized Upload or nil (see below), which means the server has created an upload and
+// confirmed all data sent in the request.
 //
-// Content type and content encoding will be attached to the request if they are not empty. The server may ignore them.
+// If len(data) == 0, the upload is created empty with length == 0.
+//
+// Content type and content encoding will be attached to the request if they are not empty. The server may ignore them..
+//
+// Returned values combinations in `upload, err := SubmitUpload(...)` indicate the operation result precisely:
+//   - `upload == nil && err == nil` -- the server confirmed it wrote the data and finalized the upload, but didn't
+//     provide any additional information
+//   - `upload != nil && err == nil` -- the server confirmed it wrote the data and finalized the upload, but
+//     additionally provided the location of the upload resource and other information, such as the upload limits
+//   - `upload == nil && err != nil` -- the server encountered a fatal error, upload cannot be resumed
+//   - `upload != nil && err != nil` -- connection error or the server encountered an error before the upload was
+//     finalized, upload may be resumed
+//
+// So, the common usage pattern is:
+//
+//	u, err := client.SubmitUpload(data, "", "")
+//	if err != nil {
+//		if u != nil && rufh.IsErrorResumable(err) {
+//			// resume the upload with u
+//		}
+//		log.Fatalf("upload failed: %v", err)
+//	}
 //
 // Before starting the transfer, it's recommended to check data against the server limits returned by
 // [Client.GetServerLimits], because SubmitUpload does not do this. Server may also apply different
 // limits depending on the content type if it's specified. If server rejected the data because
 // of limits violation, SubmitUpload returns [ErrLimitsViolation] error.
 func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (*Upload, error) {
-	resp, upload, validUpload, err := c.createUpload(int64(len(data)), data, contentType, contentEncoding, "?1")
+	var resumableUpload *Upload
+
+	resp, upload, err := c.createUpload(int64(len(data)), data, contentType, contentEncoding, "?1")
 	defer closeResponseBody(resp)
+	if upload.resumableLocation != nil {
+		resumableUpload = &upload // Location was received in the interim responses
+	}
 	if err != nil {
-		return validUpload, err
+		if !upload.complete {
+			return resumableUpload, err
+		}
+		return nil, err // Upload cannot be resumed: no location or it was marked as complete in the error response
 	}
 
 	/* 2xx, 3xx response */
@@ -211,32 +243,38 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 	if v := resp.Header.Get("Location"); v != "" {
 		loc, err := url.Parse(v)
 		if err != nil {
-			return validUpload, newError(ErrProtocol, resp, err)
+			return resumableUpload, newError(ErrProtocol, resp, err)
 		}
 		upload.finalizedLocation = loc.String()
-		// Response contains the Location header, so the upload is valid even if the server does not support interim responses
-		validUpload = &upload
+		resumableUpload = &upload
 	}
 
 	// Upload-Limit is optional header as well, read it if present
-	if err := processResponseHeaders(resp, []string{"Upload-Limit"}, nil, &upload); err != nil {
-		return validUpload, newError(ErrProtocol, resp, err)
+	if err := processResponseHeader(resp, "Upload-Limit", false, &upload); err != nil {
+		return resumableUpload, newError(ErrProtocol, resp, err)
 	}
 
-	return validUpload, err
+	return resumableUpload, err
 }
 
 // InitiateUpload creates a new upload of given length in bytes and sends the data (if any) in one request.
-// On success, returns the unfinalized upload, and server expects more data to be sent.
 //
 // If length is -1, the upload is created with unknown length, that enables the server to reserve the reasonable amount
 // of space for the incoming data until the upload will be finalized or the length will be set by [Upload.SetLength]
 // method.
 //
-// If len(data) == 0, the server just creates the upload with given length. This is useful, for example, when it's
-// needed to know the upload location in advance without starting the data transfer.
+// If len(data) == 0, the server just creates the upload with given length (or unknown for length -1). This is useful,
+// for example, when it's needed to know the upload location in advance without starting the data transfer.
 //
 // Content type and content encoding will be attached to the request if they are not empty. The server may ignore them.
+//
+// On success, InitiateUpload returns the unfinalized Upload, which means the server has created an upload and
+// confirmed all data sent in the request and the upload is resumable.
+//
+// On failure, InitiateUpload returns the Upload if server confirmed it created the upload, but encountered an error
+// before the operation was finished. In this case, Upload may be resumed if it was not marked as complete.
+// Otherwise, if server encountered an early fatal error before the upload was created, InitiateUpload returns nil
+// and the error, since it's nothing to resume.
 //
 // Before starting the transfer, it's recommended to check data against the server limits returned by
 // [Client.GetServerLimits], because InitiateUpload does not do this. Server may also apply different
@@ -250,6 +288,8 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 // upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadClosed] in the
 // returned error is true, the upload has been marked completed because of this error.
 func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEncoding string) (*Upload, error) {
+	var resumableUpload *Upload
+
 	if length < -1 {
 		return nil, fmt.Errorf("invalid length: %d", length)
 	}
@@ -257,32 +297,36 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 		return nil, fmt.Errorf("data with length %d does not fit into length %d", len(data), length)
 	}
 
-	resp, upload, validUpload, err := c.createUpload(length, data, contentType, contentEncoding, "?0")
+	resp, upload, err := c.createUpload(length, data, contentType, contentEncoding, "?0")
 	defer closeResponseBody(resp)
+	if upload.resumableLocation != nil {
+		resumableUpload = &upload // Location was received in the interim responses
+	}
 	if err != nil {
-		return validUpload, err
+		return resumableUpload, err
 	}
 
 	/* 2xx, 3xx response */
 
-	headers := []string{"Upload-Limit", "Location"}
-	if err := processResponseHeaders(resp, headers, []string{"Location"}, &upload); err != nil {
-		return validUpload, newError(ErrProtocol, resp, err)
+	if err := processResponseHeader(resp, "Location", true, &upload); err != nil {
+		return resumableUpload, newError(ErrProtocol, resp, err)
 	}
-	// Response contains the Location header, so the upload is valid even if the server does not support interim responses
-	validUpload = &upload
 
+	// Once the Location header is present and correct, the upload is resumable, even if the server does not support interim responses
+	if err := processResponseHeader(resp, "Upload-Limit", false, &upload); err != nil {
+		return &upload, newError(ErrProtocol, resp, err)
+	}
 	// On success, server is required to set the upload limits either in the interim responses or in the final response.
 	// This is less strict than the protocol spec requires, where both interim and final responses have to contain the upload limits.
 	if upload.limits == nil {
-		return validUpload, newError(ErrProtocol, resp, errors.New("missing required header: Upload-Limit"))
+		return &upload, newError(ErrProtocol, resp, errors.New("did not receive the header: Upload-Limit"))
 	}
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
-		return validUpload, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
+		return &upload, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
 	}
 
-	return validUpload, err
+	return &upload, err
 }
 
 // CancelUpload cancels the upload at the given location. The server will delete the upload resource and reject any
@@ -340,7 +384,7 @@ func (c Client) GetServerLimits() (Limits, error) {
 	return res, nil
 }
 
-func (c Client) createUpload(length int64, data []byte, contentType, contentEncoding, uploadComplete string) (*http.Response, Upload, *Upload, error) {
+func (c Client) createUpload(length int64, data []byte, contentType, contentEncoding, uploadComplete string) (*http.Response, Upload, error) {
 	method := c.CreateUploadMethod
 	if method == "" {
 		method = http.MethodPost
@@ -349,7 +393,7 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 	upload := Upload{length: length, client: c}
 	req, err := c.createRequest(method, c.endpoint.String(), upload.on1xxResponse)
 	if err != nil {
-		return nil, upload, nil, fmt.Errorf("create request: %w", err)
+		return nil, upload, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Upload-Complete", uploadComplete)
 	if contentType != "" {
@@ -360,25 +404,26 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 	}
 
 	resp, err := c.sendData(data, length, req, &upload)
-	var validUpload *Upload // "Valid" means the upload has location or finalized location
-	if upload.resumableLocation != nil {
-		validUpload = &upload // Location was received in the interim responses
-	}
 	if err != nil {
-		return nil, upload, validUpload, err
+		return nil, upload, err
+	}
+
+	// Server notifies in the error response that it forcibly finalized the upload which was caused by this request
+	if resp.StatusCode >= 400 && resp.Header.Get("Upload-Complete") == "?1" {
+		upload.complete = true
 	}
 
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
-		return resp, upload, validUpload, newError(ErrLimitsViolation, resp, fmt.Errorf("data is too large"))
+		return resp, upload, newError(ErrLimitsViolation, resp, fmt.Errorf("data is too large"))
 	case resp.StatusCode >= 400:
-		return resp, upload, validUpload, newError(ErrUnexpectedResponse, resp, nil)
+		return resp, upload, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
 	// Assume all data has been confirmed even if the server doesn't support the interim responses carrying the offset changes.
 	upload.Offset = int64(len(data))
 
-	return resp, upload, validUpload, nil
+	return resp, upload, nil
 }
 
 func (c Client) sendData(data []byte, length int64, req *http.Request, upload *Upload) (*http.Response, error) {
@@ -435,16 +480,14 @@ func (c Client) rufhRequest(req *http.Request, on1xx func(code int, header textp
 	return resp, nil
 }
 
-func processResponseHeaders(resp *http.Response, headers, requiredHeaders []string, upload *Upload) error {
-	for _, h := range headers {
-		v := resp.Header.Get(h)
-		// Check required headers
-		if slices.Contains(requiredHeaders, h) && v == "" {
-			return fmt.Errorf("missing required header: %s", h)
-		}
-		if err := upload.processResponseHeader(h, v); err != nil {
-			return fmt.Errorf("header %q: %w", h, err)
-		}
+func processResponseHeader(resp *http.Response, header string, required bool, upload *Upload) error {
+	v := resp.Header.Get(header)
+	// Check required headers
+	if required && v == "" {
+		return fmt.Errorf("missing required header: %s", header)
+	}
+	if err := upload.processResponseHeader(header, v); err != nil {
+		return fmt.Errorf("header %q: %w", header, err)
 	}
 	return nil
 }
