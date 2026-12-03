@@ -14,7 +14,7 @@ var (
 	// This error may occur when sending the data from the start to the upload that already contains some data.
 	// Or when the server has accepted data, but its response was lost.
 	//
-	// To fix this error, call [Upload.Reload] method or fetch the upload by [Client.GetUpload], and try again.
+	// To fix this error, call [Upload.Sync] method or fetch the upload by [Client.GetUpload], and try again.
 	ErrOffsetsNotSynced = Error{msg: "offsets not synced"}
 
 	// ErrLimitsViolation occurs when trying to send the data that does not fit into the server limits.

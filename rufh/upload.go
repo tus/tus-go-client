@@ -23,7 +23,7 @@ var interimResponseHeaderWhitelist = []string{
 // the client endpoint. It returns an error if location cannot be parsed.
 //
 // NewUpload does not contact the server. The returned Upload has Offset 0, unknown length, and no limits, so
-// writes are not validated against the server state. Call [Upload.Reload] to synchronize it, or use
+// writes are not validated against the server state. Call [Upload.Sync] to synchronize it, or use
 // [Client.GetUpload] to obtain an already synchronized Upload.
 func NewUpload(location string, client Client) (*Upload, error) {
 	loc, err := url.Parse(location)
@@ -46,7 +46,7 @@ func NewUpload(location string, client Client) (*Upload, error) {
 //
 // Offset is advanced automatically as data is transferred, but before the first transfer it must match the offset
 // on the server, otherwise the transfer fails with [ErrOffsetsNotSynced]. Possible ways to synchronize offsets are:
-//   - call [Upload.Reload] to adopt the server state
+//   - call [Upload.Sync] to adopt the server state
 //   - obtain an already synchronized Upload with [Client.GetUpload]
 //   - set Offset manually if it is known in advance
 //
@@ -61,7 +61,7 @@ func NewUpload(location string, client Client) (*Upload, error) {
 // Typical usage:
 //
 //	upload, _ := NewUpload(location, client)
-//	upload.Reload()
+//	upload.Sync()
 //	io.Copy(upload, data)
 //	upload.Finalize(nil)
 //
@@ -103,7 +103,7 @@ func NewUpload(location string, client Client) (*Upload, error) {
 type Upload struct {
 	// Offset is the current offset of the upload on the server. It is updated automatically as the data is
 	// transferred to the server. It must be synchronized with the server before the first data transfer,
-	// use Reload method for that. If it is not synchronized, the transfer attempt will end up with ErrOffsetsNotSynced
+	// use Sync method for that. If it is not synchronized, the transfer attempt will end up with ErrOffsetsNotSynced
 	// error.
 	Offset int64
 
@@ -129,11 +129,11 @@ type Upload struct {
 //
 // Before sending the request, Write validates the data against the limits if they are known and returns
 // [ErrLimitsViolation] if the data does not satisfy them. In this case you must adjust the data to satisfy the limits.
-// To fetch and populate the upload limits, use Reload method.
+// To fetch and populate the upload limits, use Sync method.
 // Note, that limits applied to the upload may differ from the server's global limits.
 //
 // Before the first transfer, Offset field must be equal to the server offset. If they not, Write returns
-// [ErrOffsetsNotSynced]. To synchronize the offsets, use Reload method.
+// [ErrOffsetsNotSynced]. To synchronize the offsets, use Sync method.
 //
 // If len(p) == 0, Write sends an empty request, which is a no-op.
 //
@@ -142,7 +142,7 @@ type Upload struct {
 //
 // On failure, Write returns the number of bytes the server confirmed through interim (1xx) responses before the error
 // occurred, and Offset is advanced accordingly. Because the server may have persisted more data than it reported,
-// n is a lower bound. It's recommended to call [Upload.Reload] to resynchronize Offset before retrying.
+// n is a lower bound. It's recommended to call [Upload.Sync] to resynchronize Offset before retrying.
 //
 // On failure, depending on the error nature (e.g. decoding errors), the server might preemptively close the
 // upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadFinalized] in the
@@ -190,11 +190,11 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 //
 // Before sending the request, Finalize validates the data against the limits if they are known and returns
 // [ErrLimitsViolation] if the data does not satisfy them (except for minimum append size limit).
-// In this case you must adjust the data to satisfy the limits. To fetch and populate the upload limits, use Reload method.
+// In this case you must adjust the data to satisfy the limits. To fetch and populate the upload limits, use Sync method.
 // Note, that limits applied to the upload may differ from the server's global limits.
 //
 // Before the first transfer, Offset field must be equal to the server offset. If they not, Finalize returns
-// [ErrOffsetsNotSynced]. To synchronize the offsets, use Reload method.
+// [ErrOffsetsNotSynced]. To synchronize the offsets, use Sync method.
 //
 // If len(p) == 0, Finalize sends an empty request, which is a no-op.
 //
@@ -205,7 +205,7 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 // the error occurred, and Offset is advanced accordingly. Because the server may have persisted more data than
 // it reported, n is a lower bound. Also, the error means that the upload might not have been finalized and the
 // transfer should be resumed, check [Upload.Completed] to be sure.
-// It's recommended to call [Upload.Reload] to resynchronize Offset before retrying.
+// It's recommended to call [Upload.Sync] to resynchronize Offset before retrying.
 //
 // If the upload does not exist on the server, Finalize returns [ErrUploadDoesNotExist].
 func (u *Upload) Finalize(p []byte) (n int, err error) {
@@ -257,15 +257,15 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 	return advance, nil
 }
 
-// Reload fetches the current upload state from the server and adopts it, replacing the Offset, length, limits,
+// Sync fetches the current upload state from the server and adopts it, replacing the Offset, length, limits,
 // and completion status of u. It returns the new Offset.
 //
-// Use Reload to synchronize a bare Upload created by [NewUpload] before the first transfer, or to resynchronize
+// Use Sync to synchronize a bare Upload created by [NewUpload] before the first transfer, or to resynchronize
 // Offset after a failed [Upload.Write] or [Upload.Finalize]. OnOffsetChange is not called.
 //
-// If the upload does not exist on the server, Reload returns [ErrUploadDoesNotExist].
+// If the upload does not exist on the server, Sync returns [ErrUploadDoesNotExist].
 // On error, u is left unchanged.
-func (u *Upload) Reload() (int64, error) {
+func (u *Upload) Sync() (int64, error) {
 	if u.resumableLocation == nil {
 		return 0, fmt.Errorf("empty resumable location")
 	}
@@ -282,9 +282,10 @@ func (u *Upload) Reload() (int64, error) {
 	return u.Offset, nil
 }
 
-// Loaded returns true if the upload state is loaded from the server.
-func (u Upload) Loaded() bool {
-	return u.limits != nil
+// Bare reports whether u holds no server state, as is the case for an Upload created by [NewUpload] that has not
+// been synchronized yet. Call [Upload.Sync] to synchronize it.
+func (u Upload) Bare() bool {
+	return u.limits == nil
 }
 
 // Seek moves the current stream offset to the given position, interpreted according to whence:
@@ -336,7 +337,7 @@ func (u Upload) Length() int64 {
 //	upload.Write(nil) // sends an empty request setting the length to 123456
 //
 // If the upload limits are known, SetLength validates length against them and returns [ErrLimitsViolation] if it
-// is out of range. To fetch the limits, use [Upload.Reload].
+// is out of range. To fetch the limits, use [Upload.Sync].
 func (u *Upload) SetLength(length int64) error {
 	if length < -1 {
 		return fmt.Errorf("invalid length: %d", length)
@@ -399,7 +400,7 @@ func (u Upload) Location() string {
 }
 
 // Limits returns the upload limits if they are known, or nil otherwise. To fetch the limits from the server,
-// use [Upload.Reload].
+// use [Upload.Sync].
 func (u Upload) Limits() *Limits {
 	return u.limits
 }

@@ -3,6 +3,7 @@
 //
 // RUFH is the IETF successor to TUS, but it differs significantly from TUS v1 and the two are not compatible.
 // For TUS v1 servers, use the parent package [github.com/bdragon300/tusgo/v2].
+// Unlike TUS v1, RUFH also does not support the parallel uploading.
 //
 // The package API is built around two types:
 //
@@ -21,7 +22,7 @@
 //	upload.Finalize(nil)
 //
 // Upload tracks the transfer offset locally and must be synchronized with the server before resuming an existing
-// upload, using [Upload.Reload] or [Client.GetUpload]. Progress reported by the server during a request is
+// upload, using [Upload.Sync] or [Client.GetUpload]. Progress reported by the server during a request is
 // applied as it arrives and exposed through [Upload.OnOffsetChange]. When the server limits are known, data is
 // validated against them before it is sent.
 //
@@ -142,6 +143,9 @@ type HTTPClient interface {
 
 // GetUpload returns the upload for the given location. The upload may be already finalized or not, depending on the
 // server state.
+//
+// Avoid calling GetUpload while data is being transferred to the same upload: the server may not support
+// concurrent requests and may abort the in-progress transfer or even cancel the upload at all.
 //
 // If the upload does not exist on the server, GetUpload returns [ErrUploadDoesNotExist].
 func (c Client) GetUpload(location string) (*Upload, error) {
