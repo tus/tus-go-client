@@ -1,12 +1,16 @@
 package rufh
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"syscall"
 
 	"github.com/bdragon300/tusgo/v2"
 
@@ -445,4 +449,67 @@ var _ = Describe("Error", func() {
 			Ω(target.UploadFinalized()).Should(BeTrue())
 		})
 	})
+})
+
+var _ = Describe("IsErrorRetryable", func() {
+	// withResponse returns the error built from the sentinel with a response of the given status and headers
+	withResponse := func(re Error, status int, header http.Header) Error {
+		resp := testResponse(status, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
+		resp.Header = header
+		return newError(re, resp, nil)
+	}
+	withStatus := func(re Error, status int) Error {
+		return withResponse(re, status, http.Header{})
+	}
+	finalized := http.Header{"Upload-Complete": {"?1"}}
+
+	DescribeTable("should classify errors",
+		func(err error, expect bool) {
+			Ω(IsErrorRetryable(err)).Should(Equal(expect))
+		},
+		Entry("nil", nil, false),
+		Entry("unrelated error", errors.New("boom"), false),
+
+		Entry("ErrOffsetsNotSynced", withStatus(ErrOffsetsNotSynced, http.StatusConflict), true),
+		Entry("bare sentinel", ErrOffsetsNotSynced, true),
+		Entry("Error wrapped by fmt.Errorf", fmt.Errorf("write: %w", withStatus(ErrOffsetsNotSynced, http.StatusConflict)), true),
+
+		Entry("ErrLimitsViolation", withStatus(ErrLimitsViolation, http.StatusRequestEntityTooLarge), false),
+		Entry("ErrUploadDoesNotExist", withStatus(ErrUploadDoesNotExist, http.StatusNotFound), false),
+		Entry("ErrProtocol", withStatus(ErrProtocol, http.StatusOK), false),
+		Entry("non-retryable Error carrying a retryable one", newError(ErrProtocol, nil, ErrOffsetsNotSynced), false),
+
+		Entry("ErrUnexpectedResponse 408", withStatus(ErrUnexpectedResponse, http.StatusRequestTimeout), true),
+		Entry("ErrUnexpectedResponse 423", withStatus(ErrUnexpectedResponse, http.StatusLocked), true),
+		Entry("ErrUnexpectedResponse 429", withStatus(ErrUnexpectedResponse, http.StatusTooManyRequests), true),
+		Entry("ErrUnexpectedResponse 500", withStatus(ErrUnexpectedResponse, http.StatusInternalServerError), true),
+		Entry("ErrUnexpectedResponse 502", withStatus(ErrUnexpectedResponse, http.StatusBadGateway), true),
+		Entry("ErrUnexpectedResponse 503", withStatus(ErrUnexpectedResponse, http.StatusServiceUnavailable), true),
+		Entry("ErrUnexpectedResponse 504", withStatus(ErrUnexpectedResponse, http.StatusGatewayTimeout), true),
+		Entry("ErrUnexpectedResponse 400", withStatus(ErrUnexpectedResponse, http.StatusBadRequest), false),
+		Entry("ErrUnexpectedResponse 501", withStatus(ErrUnexpectedResponse, http.StatusNotImplemented), false),
+		Entry("ErrUnexpectedResponse without response", ErrUnexpectedResponse, false),
+
+		Entry("ErrUnexpectedResponse 500 with upload finalized",
+			withResponse(ErrUnexpectedResponse, http.StatusInternalServerError, finalized), false),
+		Entry("ErrUnexpectedResponse 503 with upload finalized",
+			withResponse(ErrUnexpectedResponse, http.StatusServiceUnavailable, finalized), false),
+		Entry("ErrOffsetsNotSynced with upload finalized", withResponse(ErrOffsetsNotSynced, http.StatusConflict, finalized), false),
+		Entry("ErrUnexpectedResponse 500 with Upload-Complete ?0",
+			withResponse(ErrUnexpectedResponse, http.StatusInternalServerError, http.Header{"Upload-Complete": {"?0"}}), true),
+
+		Entry("context.Canceled", fmt.Errorf("do request: %w", context.Canceled), false),
+		Entry("context.DeadlineExceeded", fmt.Errorf("do request: %w", context.DeadlineExceeded), false),
+		Entry("context.DeadlineExceeded in url.Error",
+			&url.Error{Op: "Patch", URL: "http://example.com", Err: context.DeadlineExceeded}, false),
+		Entry("connection refused",
+			&url.Error{Op: "Patch", URL: "http://example.com", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}, true),
+		Entry("connection closed by the server", &url.Error{Op: "Patch", URL: "http://example.com", Err: io.EOF}, true),
+		Entry("connection closed unexpectedly", &url.Error{Op: "Patch", URL: "http://example.com", Err: io.ErrUnexpectedEOF}, true),
+		Entry("io.ErrUnexpectedEOF outside url.Error", fmt.Errorf("read: %w", io.ErrUnexpectedEOF), false),
+		Entry("temporary DNS failure",
+			&url.Error{Op: "Patch", URL: "http://example.com", Err: &net.DNSError{Err: "server misbehaving", IsTemporary: true}}, true),
+		Entry("host not found",
+			&url.Error{Op: "Patch", URL: "http://example.com", Err: &net.DNSError{Err: "no such host", IsNotFound: true}}, false),
+	)
 })

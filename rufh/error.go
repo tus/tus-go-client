@@ -2,10 +2,13 @@ package rufh
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -109,6 +112,63 @@ func (e Error) UploadFinalized() bool {
 		return false
 	}
 	return e.resp.Header.Get("Upload-Complete") == "?1"
+}
+
+// IsErrorRetryable reports whether the operation that returned err may succeed if repeated.
+//
+// The following errors are retryable:
+//
+//   - [ErrOffsetsNotSynced]. Call [Upload.Reload] before repeating
+//   - [ErrUnexpectedResponse] with status 408, 423, 429, 500, 502, 503 or 504
+//   - network errors, such as connection failures, timeouts and connections closed by the server
+//
+// An error for which [Error.UploadFinalized] is true is never retryable, since the upload accepts no further data.
+// Other errors, including [context.Canceled] and an expired [context.Context] deadline, are not retryable.
+//
+// The server may have persisted more data than it confirmed before the failure, so call [Upload.Reload] to
+// resynchronize the offset before retrying a data transfer.
+func IsErrorRetryable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+
+	var re Error
+	if errors.As(err, &re) {
+		if re.UploadFinalized() {
+			return false
+		}
+		switch re.msg {
+		case ErrOffsetsNotSynced.msg:
+			return true
+		case ErrUnexpectedResponse.msg:
+			switch re.StatusCode() {
+			case http.StatusRequestTimeout, http.StatusLocked, http.StatusTooManyRequests, http.StatusInternalServerError,
+				http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				return true
+			}
+		}
+		return false
+	}
+
+	// url.Error, returned by http.Client, implements net.Error itself, so check the error it wraps
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if errors.Is(ue.Err, io.EOF) || errors.Is(ue.Err, io.ErrUnexpectedEOF) { // Connection closed by the server
+			return true
+		}
+		err = ue.Err
+	}
+	var de *net.DNSError
+	if errors.As(err, &de) {
+		return !de.IsNotFound
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		// context.DeadlineExceeded is a net.Error too, but it means the caller's deadline has passed.
+		// http.Client.Timeout is reported with a different error.
+		return ne != context.DeadlineExceeded
+	}
+	return false
 }
 
 func newError(re Error, r *http.Response, e error) Error {
