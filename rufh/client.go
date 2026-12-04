@@ -182,7 +182,12 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	if method == "" {
 		method = http.MethodHead
 	}
-	req, err := c.createRequest(method, location, dummy1xxCb)
+	loc, err := url.Parse(location)
+	if err != nil {
+		return nil, fmt.Errorf("parse location: %w", err)
+	}
+	// Location may be relative to the endpoint
+	req, err := c.createRequest(method, c.endpoint.ResolveReference(loc).String(), dummy1xxCb)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -200,12 +205,8 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 		return nil, newError(ErrUnexpectedResponse, resp, nil)
 	}
 
-	loc, err := url.Parse(location)
-	if err != nil {
-		return nil, fmt.Errorf("parse location: %w", err)
-	}
-
-	upload := Upload{client: c, resumableLocation: loc}
+	// Length stays unknown if the server does not report it
+	upload := Upload{client: c, resumableLocation: loc, length: -1}
 	for _, h := range []string{"Upload-Complete", "Upload-Length", "Upload-Limit"} {
 		if err := processResponseHeader(resp, h, false, &upload); err != nil {
 			return nil, newError(ErrProtocol, resp, err)
@@ -213,9 +214,6 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 	}
 	if err := processResponseHeader(resp, "Upload-Offset", true, &upload); err != nil {
 		return nil, newError(ErrProtocol, resp, err)
-	}
-	if resp.Header.Get("Upload-Length") == "" {
-		upload.length = -1 // length is unknown or has not been set yet
 	}
 
 	return &upload, nil
@@ -267,7 +265,7 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 		return nil, err // Upload cannot be resumed: no location or it was marked as complete in the error response
 	}
 
-	/* 2xx, 3xx response */
+	/* 2xx response */
 
 	// Upload is complete regardless the presence of the Upload-Complete header in the response
 	upload.complete = true
@@ -325,8 +323,7 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 
 	if length < -1 {
 		return nil, fmt.Errorf("invalid length: %d", length)
-	}
-	if length < int64(len(data)) {
+	} else if length != -1 && length < int64(len(data)) { // unknown length (-1) fits any data
 		return nil, fmt.Errorf("data with length %d does not fit into length %d", len(data), length)
 	}
 
@@ -339,7 +336,7 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 		return resumableUpload, err
 	}
 
-	/* 2xx, 3xx response */
+	/* 2xx response */
 
 	if err := processResponseHeader(resp, "Location", true, &upload); err != nil {
 		return resumableUpload, newError(ErrProtocol, resp, err)
@@ -356,6 +353,7 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 	}
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
+		upload.complete = true // the upload accepts no further data
 		return &upload, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
 	}
 
@@ -367,7 +365,12 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 //
 // If the upload does not exist on the server, CancelUpload returns [ErrUploadDoesNotExist].
 func (c Client) CancelUpload(location string) error {
-	req, err := c.createRequest(http.MethodDelete, location, dummy1xxCb)
+	loc, err := url.Parse(location)
+	if err != nil {
+		return fmt.Errorf("parse location: %w", err)
+	}
+	// Location may be relative to the endpoint
+	req, err := c.createRequest(http.MethodDelete, c.endpoint.ResolveReference(loc).String(), dummy1xxCb)
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
 	}
@@ -462,6 +465,7 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 func (c Client) sendData(data []byte, length int64, req *http.Request, upload *Upload) (*http.Response, error) {
 	if length >= 0 {
 		req.Header.Set("Upload-Length", fmt.Sprintf("%d", length))
+		upload.lengthSent = true
 	}
 	req.ContentLength = int64(len(data))
 	if len(data) > 0 {
@@ -518,9 +522,11 @@ func (c Client) rufhRequest(req *http.Request, on1xx func(code int, header textp
 
 func processResponseHeader(resp *http.Response, header string, required bool, upload *Upload) error {
 	v := resp.Header.Get(header)
-	// Check required headers
-	if required && v == "" {
-		return fmt.Errorf("missing required header: %s", header)
+	if v == "" {
+		if required {
+			return fmt.Errorf("missing required header: %s", header)
+		}
+		return nil // optional header is absent
 	}
 	if err := upload.processResponseHeader(header, v); err != nil {
 		return fmt.Errorf("header %q: %w", header, err)

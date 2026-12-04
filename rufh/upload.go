@@ -176,7 +176,7 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 		return advance, err
 	}
 
-	/* 2xx, 3xx response */
+	/* 2xx response */
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
 		return advance, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
@@ -233,7 +233,7 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 		return advance, err
 	}
 
-	/* 2xx, 3xx response */
+	/* 2xx response */
 
 	// Upload is complete regardless the Upload-Complete header in the response
 	u.complete = true
@@ -276,6 +276,7 @@ func (u *Upload) Sync() (int64, error) {
 
 	u.Offset = res.Offset
 	u.length = res.length
+	u.lengthSent = res.lengthSent
 	u.complete = res.complete
 	u.limits = res.limits
 
@@ -426,9 +427,6 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 	req.Header.Set("Upload-Offset", strconv.FormatInt(u.Offset, 10))
 	req.Header.Set("Upload-Complete", uploadComplete)
 
-	if u.length >= 0 {
-		u.lengthSent = true
-	}
 	resp, err := u.client.sendData(p, u.length, req, u)
 	defer closeResponseBody(resp)
 	// Offset change received from interim responses (if any)
@@ -484,10 +482,10 @@ func (u *Upload) on1xxResponse(code int, header textproto.MIMEHeader) error {
 			continue
 		}
 		if len(v) != 1 {
-			return fmt.Errorf("more than one values of header %q", k)
+			return newError(ErrProtocol, nil, fmt.Errorf("interim response code=%d: header %q: %d values instead of 1", code, k, len(v)))
 		}
 		if err := u.processResponseHeader(k, v[0]); err != nil {
-			return fmt.Errorf("header %q: %w", k, err)
+			return newError(ErrProtocol, nil, fmt.Errorf("interim response code=%d: header %q: %w", code, k, err))
 		}
 	}
 
@@ -527,6 +525,7 @@ func (u *Upload) processResponseHeader(key, value string) error {
 			return fmt.Errorf("value is negative: %q", value)
 		}
 		u.length = length
+		u.lengthSent = true // the server already knows the length, so it cannot be changed
 	case "Upload-Limit":
 		var limits Limits
 		if err := limits.UnmarshalText([]byte(value)); err != nil {
