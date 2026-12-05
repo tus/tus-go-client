@@ -11,9 +11,10 @@ import (
 	"strconv"
 )
 
+// interimResponseHeaderWhitelist are the headers processed in interim responses. Upload-Length is not here: the length
+// is set only by the client, the server merely reports the already set length in response to the upload state request.
 var interimResponseHeaderWhitelist = []string{
 	"Upload-Offset",
-	"Upload-Length",
 	"Upload-Limit",
 	"Location",
 	"Upload-Complete",
@@ -109,7 +110,7 @@ type Upload struct {
 
 	// OnOffsetChange is called when Offset is automatically updated from the server response during the data transfer.
 	// It is called on offset updates received from the interim responses (if any) and on the final response.
-	// The offset argument is never decreased between calls, it even can be equal in several consecutive calls.
+	// The offset argument is never decreased between calls, it also can be equal in several consecutive calls.
 	//
 	// This callback should exit quickly to avoid blocking the HTTP connection.
 	OnOffsetChange func(offset int64)
@@ -179,6 +180,8 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 	/* 2xx response */
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
+		// According to the protocol, the server must not finalize the upload in 2xx response when not to requested by the client to do so.
+		// It seems this is a some kind of malfunction, so we don't change the upload state here
 		return advance, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
 	}
 
@@ -427,8 +430,8 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 	req.Header.Set("Upload-Offset", strconv.FormatInt(u.Offset, 10))
 	req.Header.Set("Upload-Complete", uploadComplete)
 
+	// The response body is closed by the caller, which may still need it to build an error
 	resp, err := u.client.sendData(p, u.length, req, u)
-	defer closeResponseBody(resp)
 	// Offset change received from interim responses (if any)
 	advance := int(u.Offset - oldOffset)
 	if err != nil {
@@ -446,17 +449,19 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 	case resp.StatusCode == http.StatusNotFound:
 		return resp, advance, newError(ErrUploadDoesNotExist, resp, nil)
 	case resp.StatusCode == http.StatusConflict:
-		if v := resp.Header.Get("Upload-Offset"); v != "" {
-			offset, err := strconv.ParseInt(v, 10, 64)
-			if err != nil {
-				return resp, advance, newError(ErrProtocol, resp, fmt.Errorf("parse Upload-Offset header: %w", err))
-			}
-			if offset < 0 {
-				return resp, advance, newError(ErrProtocol, resp, errors.New("negative Upload-Offset header"))
-			}
-			return resp, advance, newError(ErrOffsetsNotSynced, resp, fmt.Errorf("offsets sent=%d, received=%d", oldOffset, offset))
+		// 409 response must contain the server offset
+		v := resp.Header.Get("Upload-Offset")
+		if v == "" {
+			return resp, advance, newError(ErrProtocol, resp, errors.New("missed required header in 409 response: Upload-Offset"))
 		}
-		fallthrough
+		offset, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return resp, advance, newError(ErrProtocol, resp, fmt.Errorf("parse Upload-Offset header: %w", err))
+		}
+		if offset < 0 {
+			return resp, advance, newError(ErrProtocol, resp, errors.New("negative Upload-Offset header"))
+		}
+		return resp, advance, newError(ErrOffsetsNotSynced, resp, fmt.Errorf("offsets sent=%d, received=%d", oldOffset, offset))
 	case resp.StatusCode >= 300:
 		return resp, advance, newError(ErrUnexpectedResponse, resp, nil)
 	}
@@ -516,16 +521,6 @@ func (u *Upload) processResponseHeader(key, value string) error {
 			u.OnOffsetChange(offset)
 		}
 		u.Offset = offset
-	case "Upload-Length":
-		length, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			return err
-		}
-		if length < 0 {
-			return fmt.Errorf("value is negative: %q", value)
-		}
-		u.length = length
-		u.lengthSent = true // the server already knows the length, so it cannot be changed
 	case "Upload-Limit":
 		var limits Limits
 		if err := limits.UnmarshalText([]byte(value)); err != nil {

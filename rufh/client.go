@@ -45,6 +45,7 @@ import (
 	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
+	"strconv"
 )
 
 const (
@@ -70,8 +71,8 @@ func NewClient(endpoint *url.URL) (*Client, error) {
 //
 // # Timeouts
 //
-// [http.DefaultClient] has no timeout, so a request to an unresponsive server may block indefinitely.
-// Set [Client.Client] with custom timeout to bound each request, including reading the response body:
+// By default, Client uses [http.DefaultClient] has no timeout, so a request to an unresponsive server may block
+// indefinitely. Set [Client.Client] with custom timeout to bound each request, including reading the response body:
 //
 //	client.Client = &http.Client{Timeout: 30 * time.Second}
 //
@@ -207,11 +208,24 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 
 	// Length stays unknown if the server does not report it
 	upload := Upload{client: c, resumableLocation: loc, length: -1}
-	for _, h := range []string{"Upload-Complete", "Upload-Length", "Upload-Limit"} {
+
+	if v := resp.Header.Get("Upload-Length"); v != "" {
+		length, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return nil, newError(ErrProtocol, resp, fmt.Errorf("header %q: %w", "Upload-Length", err))
+		}
+		if length < 0 {
+			return nil, newError(ErrProtocol, resp, fmt.Errorf("header %q: value is negative: %q", "Upload-Length", v))
+		}
+		upload.length = length
+		upload.lengthSent = true // the server already knows the length, so it cannot be changed
+	}
+	for _, h := range []string{"Upload-Complete", "Upload-Limit"} {
 		if err := processResponseHeader(resp, h, false, &upload); err != nil {
 			return nil, newError(ErrProtocol, resp, err)
 		}
 	}
+	// Processed after Upload-Length, since the offset must not exceed the length
 	if err := processResponseHeader(resp, "Upload-Offset", true, &upload); err != nil {
 		return nil, newError(ErrProtocol, resp, err)
 	}

@@ -266,7 +266,7 @@ var _ = Describe("Client", func() {
 				)
 			})
 			Context("request+response, no interim responses", func() {
-				DescribeTable("should return the finalized upload on 2xx with Location",
+				DescribeTable("should return (finalized upload, nil) on 2xx with Location",
 					func(loc string, lim *limitSample) {
 						kv := []string{"Location", loc}
 						var expectLimits *Limits
@@ -298,7 +298,7 @@ var _ = Describe("Client", func() {
 					Entry(`Location /uploads/1, Upload-Limit "max-size=1000, min-size=10, max-append-size=500, min-append-size=5, max-age=3600"`, "/uploads/1", &tLimitSamples[2]),
 					Entry(`Location uploads/1, Upload-Limit "max-size=1000, min-size=10, max-append-size=500, min-append-size=5, max-age=3600"`, "uploads/1", &tLimitSamples[2]),
 				)
-				DescribeTable("should return nil without error on 2xx without Location",
+				DescribeTable("should return (nil, nil) on 2xx without Location",
 					func(status int, kv ...string) {
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(status, kv...)))
 
@@ -360,7 +360,7 @@ var _ = Describe("Client", func() {
 				})
 			})
 			Context("request+response+interim responses", func() {
-				DescribeTable("should return the upload with resumable location from 104 on 2xx without headers",
+				DescribeTable("should return (upload with resumable location from 104, nil) on 2xx without headers",
 					func(loc string) {
 						script.set(false, i104("Location", loc, "Upload-Limit", tLimitSamples[0].header))
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated)))
@@ -378,7 +378,7 @@ var _ = Describe("Client", func() {
 					Entry("relative Location", "/uploads/1"),
 					Entry("path-relative Location", "uploads/1"),
 				)
-				DescribeTable("should return the upload with resumable location from 104 and finalized location from 2xx",
+				DescribeTable("should return (upload with resumable location from 104 and finalized location from 2xx, nil)",
 					func(limitIn104, limitIn2xx bool) {
 						h104 := []string{"Location", "/uploads/1"}
 						h2xx := []string{"Location", "https://cdn.example.com/files/1"}
@@ -437,7 +437,7 @@ var _ = Describe("Client", func() {
 						i104("Location", "/uploads/2", "Upload-Offset", "5"),
 						i104("Upload-Limit", tLimitSamples[1].header, "Location", "https://storage.example.com/uploads/2", "Upload-Offset", "8")),
 				)
-				DescribeTable("should return nil without error when no Location was received",
+				DescribeTable("should return (nil, nil) when no Location was received",
 					func(interim ...interimResponse) {
 						script.set(false, interim...)
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated)))
@@ -551,7 +551,7 @@ var _ = Describe("Client", func() {
 		})
 		Context("error path", func() {
 			Context("request+response, no interim responses", func() {
-				DescribeTable("should return nil and error on 4xx and 5xx",
+				DescribeTable("should return (nil, error) on 4xx and 5xx",
 					func(status int, uploadComplete string, expectErr error) {
 						var kv []string
 						if uploadComplete != "" {
@@ -574,7 +574,7 @@ var _ = Describe("Client", func() {
 					Entry("400 with Upload-Complete=?1", http.StatusBadRequest, "?1", ErrUnexpectedResponse),
 					Entry("500 with Upload-Complete=?1", http.StatusInternalServerError, "?1", ErrUnexpectedResponse),
 				)
-				DescribeTable("should return nil and protocol error on 2xx with incorrect Location",
+				DescribeTable("should return (nil, protocol error) on 2xx with incorrect Location",
 					func(kv ...string) {
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, kv...)))
 
@@ -586,7 +586,7 @@ var _ = Describe("Client", func() {
 					Entry("without Upload-Limit", "Location", "http://[::1/x"),
 					Entry("with incorrect Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tBadLimit),
 				)
-				It("should return nil and error on connection loss", func() {
+				It("should return (nil, error) on connection loss", func() {
 					script.set(true)
 
 					u, err := testClient.SubmitUpload(tData, "", "")
@@ -595,7 +595,7 @@ var _ = Describe("Client", func() {
 				})
 			})
 			Context("request+response+interim responses", func() {
-				DescribeTable("should return error and the resumable upload unless the error response completed it",
+				DescribeTable("should return (resumable upload, error) unless the error response completed it",
 					func(status int, uploadComplete, loc string, expectErr error) {
 						var kv []string
 						if uploadComplete != "" {
@@ -646,7 +646,7 @@ var _ = Describe("Client", func() {
 					Entry(`500, Upload-Complete "", Location /uploads/1`, http.StatusInternalServerError, "", "/uploads/1", ErrUnexpectedResponse),
 					Entry(`500, Upload-Complete "", Location uploads/1`, http.StatusInternalServerError, "", "uploads/1", ErrUnexpectedResponse),
 				)
-				DescribeTable("should return nil and protocol error on incorrect headers in 104",
+				DescribeTable("should return (nil, protocol error) on incorrect headers in 104",
 					func(kv ...string) {
 						script.set(false, i104(kv...))
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, "Location", "/uploads/1")))
@@ -657,12 +657,12 @@ var _ = Describe("Client", func() {
 					},
 					Entry("incorrect Location and Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tBadLimit),
 					Entry("all headers incorrect",
-						"Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Length", "-5", "Upload-Complete", "yes"),
+						"Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Complete", "yes"),
 					Entry("all headers violate the validation",
-						"Location", "http://[::1/x", "Upload-Limit", "min-size=10, max-size=5", "Upload-Offset", "-1", "Upload-Length", "x", "Upload-Complete", "?2"),
+						"Location", "http://[::1/x", "Upload-Limit", "min-size=10, max-size=5", "Upload-Offset", "-1", "Upload-Complete", "?2"),
 					Entry("duplicated Location", "Location", "https://storage.example.com/uploads/1", "Location", "/uploads/1", "Upload-Limit", tBadLimit),
 				)
-				DescribeTable("should return protocol error and the resumable upload on incorrect Upload-Offset in the next 104",
+				DescribeTable("should return (resumable upload, protocol error) on incorrect Upload-Offset in the next 104",
 					func(offset string) {
 						script.set(false,
 							i104("Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header, "Upload-Offset", "5"),
@@ -684,10 +684,10 @@ var _ = Describe("Client", func() {
 					Entry("negative", "-1"),
 					Entry("greater than len(data)", fmt.Sprint(len(tData)+1)),
 				)
-				It("should return protocol error and the resumable upload on incorrect headers in the next 104", func() {
+				It("should return (resumable upload, protocol error) on incorrect headers in the next 104", func() {
 					script.set(false,
 						i104("Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header),
-						i104("Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Length", "-5", "Upload-Complete", "yes"),
+						i104("Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Complete", "yes"),
 					)
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated)))
 
@@ -700,7 +700,7 @@ var _ = Describe("Client", func() {
 					Ω(u.complete).Should(BeFalse())
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 				})
-				DescribeTable("should return protocol error and the upload on 2xx with incorrect Location",
+				DescribeTable("should return (upload, protocol error) on 2xx with incorrect Location",
 					func(kv ...string) {
 						script.set(false, i104("Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header, "Upload-Offset", "5"))
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, kv...)))
@@ -719,7 +719,7 @@ var _ = Describe("Client", func() {
 					Entry("without Upload-Limit", "Location", "http://[::1/x"),
 					Entry("with incorrect Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tBadLimit),
 				)
-				It("should return error and the resumable upload on connection loss after 104", func() {
+				It("should return (resumable upload, error) on connection loss after 104", func() {
 					script.set(true, i104("Location", "https://storage.example.com/uploads/1"))
 
 					u, err := testClient.SubmitUpload(tData, "", "")
@@ -733,7 +733,7 @@ var _ = Describe("Client", func() {
 				})
 			})
 			Context("other", func() {
-				It("should return nil and the error returned by DoRequest", func() {
+				It("should return (nil, error returned by DoRequest)", func() {
 					doErr := errors.New("boom")
 					testClient.DoRequest = func(*http.Request, func(int, textproto.MIMEHeader) error) (*http.Response, error) {
 						return nil, doErr
@@ -857,7 +857,7 @@ var _ = Describe("Client", func() {
 				)
 			})
 			Context("request+response, no interim responses", func() {
-				DescribeTable("should return the resumable upload on 2xx with Location and Upload-Limit",
+				DescribeTable("should return (resumable upload, nil) on 2xx with Location and Upload-Limit",
 					func(loc string, lim limitSample, length int64) {
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
 							Reply(tReply(http.StatusCreated, "Location", loc, "Upload-Limit", lim.header)))
@@ -1084,7 +1084,7 @@ var _ = Describe("Client", func() {
 		})
 		Context("error path", func() {
 			Context("request", func() {
-				DescribeTable("should return nil and error without sending a request on invalid length",
+				DescribeTable("should return (nil, error) without sending a request on invalid length",
 					func(length int64, data []byte) {
 						expectNoRequest()
 
@@ -1098,7 +1098,7 @@ var _ = Describe("Client", func() {
 				)
 			})
 			Context("request+response, no interim responses", func() {
-				DescribeTable("should return nil and error on 4xx and 5xx",
+				DescribeTable("should return (nil, error) on 4xx and 5xx",
 					func(status int, uploadComplete string, expectErr error) {
 						var kv []string
 						if uploadComplete != "" {
@@ -1121,7 +1121,7 @@ var _ = Describe("Client", func() {
 					Entry("400 with Upload-Complete=?1", http.StatusBadRequest, "?1", ErrUnexpectedResponse),
 					Entry("500 with Upload-Complete=?1", http.StatusInternalServerError, "?1", ErrUnexpectedResponse),
 				)
-				DescribeTable("should return nil and protocol error on 2xx with missing or incorrect Location",
+				DescribeTable("should return (nil, protocol error) on 2xx with missing or incorrect Location",
 					func(kv ...string) {
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, kv...)))
 
@@ -1135,7 +1135,7 @@ var _ = Describe("Client", func() {
 					Entry("incorrect Location, correct Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tLimitSamples[0].header),
 					Entry("missing Location", "Upload-Limit", tLimitSamples[0].header),
 				)
-				DescribeTable("should return protocol error and the upload on 2xx with correct Location and incorrect or missing Upload-Limit",
+				DescribeTable("should return (upload, protocol error) on 2xx with correct Location and incorrect or missing Upload-Limit",
 					func(kv ...string) {
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, append([]string{"Location", "https://storage.example.com/uploads/1"}, kv...)...)))
 
@@ -1152,7 +1152,7 @@ var _ = Describe("Client", func() {
 					Entry("incorrect Upload-Limit", "Upload-Limit", tBadLimit),
 					Entry("missing Upload-Limit"),
 				)
-				It("should return protocol error and the upload on 2xx with Upload-Complete=?1", func() {
+				It("should return (upload, protocol error) on 2xx with Upload-Complete=?1", func() {
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
 						Reply(tReply(http.StatusCreated, "Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header, "Upload-Complete", "?1")))
 
@@ -1166,7 +1166,7 @@ var _ = Describe("Client", func() {
 					Ω(u.complete).Should(BeTrue())
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 				})
-				It("should return nil and error on connection loss", func() {
+				It("should return (nil, error) on connection loss", func() {
 					script.set(true)
 
 					u, err := testClient.InitiateUpload(-1, tData, "", "")
@@ -1175,7 +1175,7 @@ var _ = Describe("Client", func() {
 				})
 			})
 			Context("request+response+interim responses", func() {
-				DescribeTable("should return error and the upload",
+				DescribeTable("should return (upload, error)",
 					func(status int, uploadComplete, loc string, length int64, expectErr error) {
 						var kv []string
 						if uploadComplete != "" {
@@ -1249,7 +1249,7 @@ var _ = Describe("Client", func() {
 					Entry(`500, Upload-Complete "", Location /uploads/1, length 100`, http.StatusInternalServerError, "", "/uploads/1", int64(100), ErrUnexpectedResponse),
 					Entry(`500, Upload-Complete "", Location uploads/1, length 100`, http.StatusInternalServerError, "", "uploads/1", int64(100), ErrUnexpectedResponse),
 				)
-				DescribeTable("should return nil and protocol error on incorrect headers in 104",
+				DescribeTable("should return (nil, protocol error) on incorrect headers in 104",
 					func(kv ...string) {
 						script.set(false, i104(kv...))
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
@@ -1261,12 +1261,12 @@ var _ = Describe("Client", func() {
 					},
 					Entry("incorrect Location and Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tBadLimit),
 					Entry("all headers incorrect",
-						"Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Length", "-5", "Upload-Complete", "yes"),
+						"Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Complete", "yes"),
 					Entry("all headers violate the validation",
-						"Location", "http://[::1/x", "Upload-Limit", "min-size=10, max-size=5", "Upload-Offset", "-1", "Upload-Length", "x", "Upload-Complete", "?2"),
+						"Location", "http://[::1/x", "Upload-Limit", "min-size=10, max-size=5", "Upload-Offset", "-1", "Upload-Complete", "?2"),
 					Entry("duplicated Location", "Location", "https://storage.example.com/uploads/1", "Location", "/uploads/1", "Upload-Limit", tBadLimit),
 				)
-				DescribeTable("should return protocol error and the upload on incorrect Upload-Offset in the next 104",
+				DescribeTable("should return (upload, protocol error) on incorrect Upload-Offset in the next 104",
 					func(offset string) {
 						script.set(false,
 							i104("Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header, "Upload-Offset", "5"),
@@ -1288,10 +1288,10 @@ var _ = Describe("Client", func() {
 					Entry("negative", "-1"),
 					Entry("greater than length", fmt.Sprint(len(tData)+1)),
 				)
-				It("should return protocol error and the upload on incorrect headers in the next 104", func() {
+				It("should return (upload, protocol error) on incorrect headers in the next 104", func() {
 					script.set(false,
 						i104("Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header),
-						i104("Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Length", "-5", "Upload-Complete", "yes"),
+						i104("Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Complete", "yes"),
 					)
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
 						Reply(tReply(http.StatusCreated, "Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header)))
@@ -1305,7 +1305,7 @@ var _ = Describe("Client", func() {
 					Ω(u.complete).Should(BeFalse())
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 				})
-				DescribeTable("should return protocol error and the upload on 2xx with incorrect Location",
+				DescribeTable("should return (upload, protocol error) on 2xx with incorrect Location",
 					func(kv ...string) {
 						script.set(false, i104("Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header, "Upload-Offset", "5"))
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, kv...)))
@@ -1323,7 +1323,7 @@ var _ = Describe("Client", func() {
 					Entry("without Upload-Limit", "Location", "http://[::1/x"),
 					Entry("with incorrect Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tBadLimit),
 				)
-				It("should return protocol error and the upload on Location in 104 and 2xx without Location", func() {
+				It("should return (upload, protocol error) on Location in 104 and 2xx without Location", func() {
 					script.set(false, i104("Location", "https://storage.example.com/uploads/1"))
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, "Upload-Limit", tLimitSamples[0].header)))
 
@@ -1338,7 +1338,7 @@ var _ = Describe("Client", func() {
 					Ω(u.complete).Should(BeFalse())
 					Ω(u.limits).Should(BeNil())
 				})
-				It("should return error and the upload on connection loss after 104", func() {
+				It("should return (upload, error) on connection loss after 104", func() {
 					script.set(true, i104("Location", "https://storage.example.com/uploads/1"))
 
 					u, err := testClient.InitiateUpload(100, tData, "", "")
@@ -1352,7 +1352,7 @@ var _ = Describe("Client", func() {
 				})
 			})
 			Context("other", func() {
-				It("should return nil and the error returned by DoRequest", func() {
+				It("should return (nil, error returned by DoRequest)", func() {
 					doErr := errors.New("boom")
 					testClient.DoRequest = func(*http.Request, func(int, textproto.MIMEHeader) error) (*http.Response, error) {
 						return nil, doErr
@@ -1374,7 +1374,7 @@ var _ = Describe("Client", func() {
 		})
 
 		Context("happy path", func() {
-			DescribeTable("should return the upload on 2xx with Upload-Offset",
+			DescribeTable("should return (upload, nil) on 2xx with Upload-Offset",
 				func(uploadComplete, length string, lim *limitSample) {
 					kv := []string{"Upload-Offset", "10"}
 					expectLength := -1
@@ -1628,7 +1628,7 @@ var _ = Describe("Client", func() {
 
 	Context("GetServerLimits", func() {
 		Context("happy path", func() {
-			DescribeTable("should return the limits on 2xx with Upload-Limit",
+			DescribeTable("should return (limits, nil) on 2xx with Upload-Limit",
 				func(lim limitSample) {
 					srvMock.AddMocks(tRequest(http.MethodOptions, tUploadPath).Reply(tReply(http.StatusOK, "Upload-Limit", lim.header)))
 
