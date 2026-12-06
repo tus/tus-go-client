@@ -503,9 +503,10 @@ var _ = Describe("Client", func() {
 					Ω(u.Offset).Should(BeEquivalentTo(len(tData)))
 				})
 				It("should not be affected by other headers", func() {
+					// Interim responses cannot contain Upload-Complete, so it is ignored regardless of its value
 					script.set(false,
-						i104("Location", "https://storage.example.com/uploads/1", "Content-Location", "/other", "X-Foo", "bar"),
-						i104("Cache-Control", "no-store", "Upload-Limit", tLimitSamples[0].header),
+						i104("Location", "https://storage.example.com/uploads/1", "Content-Location", "/other", "X-Foo", "bar", "Upload-Complete", "?0"),
+						i104("Cache-Control", "no-store", "Upload-Limit", tLimitSamples[0].header, "Upload-Complete", "yes"),
 					)
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
 						Reply(tReply(http.StatusCreated, "Content-Location", "/other", "X-Foo", "bar", "Cache-Control", "no-store")))
@@ -657,9 +658,9 @@ var _ = Describe("Client", func() {
 					},
 					Entry("incorrect Location and Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tBadLimit),
 					Entry("all headers incorrect",
-						"Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Complete", "yes"),
+						"Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc"),
 					Entry("all headers violate the validation",
-						"Location", "http://[::1/x", "Upload-Limit", "min-size=10, max-size=5", "Upload-Offset", "-1", "Upload-Complete", "?2"),
+						"Location", "http://[::1/x", "Upload-Limit", "min-size=10, max-size=5", "Upload-Offset", "-1"),
 					Entry("duplicated Location", "Location", "https://storage.example.com/uploads/1", "Location", "/uploads/1", "Upload-Limit", tBadLimit),
 				)
 				DescribeTable("should return (resumable upload, protocol error) on incorrect Upload-Offset in the next 104",
@@ -687,7 +688,7 @@ var _ = Describe("Client", func() {
 				It("should return (resumable upload, protocol error) on incorrect headers in the next 104", func() {
 					script.set(false,
 						i104("Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header),
-						i104("Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Complete", "yes"),
+						i104("Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc"),
 					)
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated)))
 
@@ -1034,9 +1035,10 @@ var _ = Describe("Client", func() {
 					Ω(u.Offset).Should(BeEquivalentTo(len(tData)))
 				})
 				It("should not be affected by other headers", func() {
+					// Interim responses cannot contain Upload-Complete, so it is ignored regardless of its value
 					script.set(false,
-						i104("Location", "https://storage.example.com/uploads/1", "Content-Location", "/other", "X-Foo", "bar"),
-						i104("Cache-Control", "no-store", "Upload-Limit", tLimitSamples[0].header),
+						i104("Location", "https://storage.example.com/uploads/1", "Content-Location", "/other", "X-Foo", "bar", "Upload-Complete", "?1"),
+						i104("Cache-Control", "no-store", "Upload-Limit", tLimitSamples[0].header, "Upload-Complete", "yes"),
 					)
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
 						Reply(tReply(http.StatusCreated, "Location", "https://storage.example.com/uploads/1", "Content-Location", "/other", "X-Foo", "bar", "Cache-Control", "no-store")))
@@ -1261,9 +1263,9 @@ var _ = Describe("Client", func() {
 					},
 					Entry("incorrect Location and Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tBadLimit),
 					Entry("all headers incorrect",
-						"Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Complete", "yes"),
+						"Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc"),
 					Entry("all headers violate the validation",
-						"Location", "http://[::1/x", "Upload-Limit", "min-size=10, max-size=5", "Upload-Offset", "-1", "Upload-Complete", "?2"),
+						"Location", "http://[::1/x", "Upload-Limit", "min-size=10, max-size=5", "Upload-Offset", "-1"),
 					Entry("duplicated Location", "Location", "https://storage.example.com/uploads/1", "Location", "/uploads/1", "Upload-Limit", tBadLimit),
 				)
 				DescribeTable("should return (upload, protocol error) on incorrect Upload-Offset in the next 104",
@@ -1291,7 +1293,7 @@ var _ = Describe("Client", func() {
 				It("should return (upload, protocol error) on incorrect headers in the next 104", func() {
 					script.set(false,
 						i104("Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header),
-						i104("Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc", "Upload-Complete", "yes"),
+						i104("Location", "http://[::1/x", "Upload-Limit", tBadLimit, "Upload-Offset", "abc"),
 					)
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
 						Reply(tReply(http.StatusCreated, "Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header)))
@@ -1538,7 +1540,6 @@ var _ = Describe("Client", func() {
 				Entry("Upload-Offset is not a number", "Upload-Offset", "abc"),
 				Entry("Upload-Offset is negative", "Upload-Offset", "-1"),
 				Entry("Upload-Offset is greater than Upload-Length", "Upload-Offset", "101", "Upload-Length", "100"),
-				Entry("Upload-Complete", "Upload-Offset", "10", "Upload-Complete", "yes"),
 				Entry("Upload-Length is not a number", "Upload-Offset", "10", "Upload-Length", "abc"),
 				Entry("Upload-Length is negative", "Upload-Offset", "10", "Upload-Length", "-1"),
 				Entry("Upload-Limit", "Upload-Offset", "10", "Upload-Limit", tBadLimit),

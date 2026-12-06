@@ -217,10 +217,11 @@ func (c Client) GetUpload(location string) (*Upload, error) {
 		upload.length = length
 		upload.lengthSent = true // the server already knows the length, so it cannot be changed
 	}
-	for _, h := range []string{"Upload-Complete", "Upload-Limit"} {
-		if err := processResponseHeader(resp, h, false, &upload); err != nil {
-			return nil, newError(ErrProtocol, resp, err)
-		}
+	if resp.Header.Get("Upload-Complete") == "?1" {
+		upload.complete = true
+	}
+	if err := processResponseHeader(resp, "Upload-Limit", false, &upload); err != nil {
+		return nil, newError(ErrProtocol, resp, err)
 	}
 	// Processed after Upload-Length, since the offset must not exceed the length
 	if err := processResponseHeader(resp, "Upload-Offset", true, &upload); err != nil {

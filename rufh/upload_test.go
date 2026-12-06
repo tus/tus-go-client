@@ -443,9 +443,10 @@ var _ = Describe("Upload", func() {
 						Ω(u.complete).Should(BeFalse())
 						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 					},
-					Entry("unrelated headers in 104",
-						i104("Upload-Offset", "13", "Content-Location", "/other", "X-Foo", "bar"),
-						i104("Cache-Control", "no-store", "X-Bar", "baz")),
+					// Interim responses cannot contain Upload-Complete, so it is ignored regardless of its value
+					Entry("unrelated headers and Upload-Complete in 104",
+						i104("Upload-Offset", "13", "Content-Location", "/other", "X-Foo", "bar", "Upload-Complete", "?1"),
+						i104("Cache-Control", "no-store", "X-Bar", "baz", "Upload-Complete", "yes", "Upload-Complete", "")),
 					Entry("Upload-Length in 104", i104("Upload-Length", "100")),
 					Entry("Upload-Length in 104, not a number", i104("Upload-Length", "abc")),
 					Entry("Upload-Length in 104, negative", i104("Upload-Length", "-1")),
@@ -470,7 +471,7 @@ var _ = Describe("Upload", func() {
 					Entry("no 104", []int64{21}),
 					Entry("one 104 without headers", []int64{21}, i104()),
 					Entry("one 104 without Upload-Offset, with other headers", []int64{21},
-						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2", "Upload-Complete", "?0")),
+						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2")),
 					Entry("one 104 with Upload-Offset", []int64{15, 21}, i104("Upload-Offset", "15")),
 					Entry("one 104 with Upload-Offset +len(p)", []int64{21, 21}, i104("Upload-Offset", "21")),
 					Entry("two consecutive 104 with the same Upload-Offset", []int64{15, 15, 21},
@@ -512,7 +513,7 @@ var _ = Describe("Upload", func() {
 				// Headers in one 104 are processed in random order (map iteration), so the specs below never rely on the order
 				// inside one 104 response: the incorrect header is always sent alone, after the 104 with the valid ones.
 				DescribeTable("should adopt the headers from 104",
-					func(expectLoc string, expectLimits *Limits, completeIn104 bool, interim ...interimResponse) {
+					func(expectLoc string, expectLimits *Limits, interim ...interimResponse) {
 						script.set(false, interim...)
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, -1)
@@ -527,33 +528,26 @@ var _ = Describe("Upload", func() {
 						Ω(u.ResumableLocation()).Should(Equal(expectLoc))
 						Ω(u.FinalizedLocation()).Should(BeEmpty())
 						Ω(u.length).Should(BeEquivalentTo(-1))
-						Ω(u.complete).Should(Equal(completeIn104))
+						Ω(u.complete).Should(BeFalse())
 						Ω(u.limits).Should(Equal(expectLimits))
 					},
 					Entry("Upload-Limit",
-						"", new(tLimitOther.limits), false,
+						"", new(tLimitOther.limits),
 						i104("Upload-Limit", tLimitOther.header)),
 					Entry("absolute Location",
-						"https://storage.example.com/uploads/2", new(tLimitSamples[0].limits), false,
+						"https://storage.example.com/uploads/2", new(tLimitSamples[0].limits),
 						i104("Location", "https://storage.example.com/uploads/2")),
 					Entry("relative Location",
-						"/uploads/2", new(tLimitSamples[0].limits), false,
+						"/uploads/2", new(tLimitSamples[0].limits),
 						i104("Location", "/uploads/2")),
-					Entry(`Upload-Complete "?0"`,
-						"", new(tLimitSamples[0].limits), false,
-						i104("Upload-Complete", "?0")),
-					// The server reports the completion in advance, the request itself succeeds
-					Entry(`Upload-Complete "?1"`,
-						"", new(tLimitSamples[0].limits), true,
-						i104("Upload-Complete", "?1")),
 					Entry("all headers in one response",
-						"/uploads/2", new(tLimitOther.limits), false,
+						"/uploads/2", new(tLimitOther.limits),
 						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2", "Upload-Offset", "15")),
 					Entry("one header per response",
-						"/uploads/2", new(tLimitOther.limits), false,
+						"/uploads/2", new(tLimitOther.limits),
 						i104("Upload-Limit", tLimitOther.header), i104("Location", "/uploads/2"), i104("Upload-Offset", "15")),
 					Entry("values replaced by the next responses",
-						"/uploads/2", new(tLimitOther.limits), false,
+						"/uploads/2", new(tLimitOther.limits),
 						i104("Upload-Limit", tLimitSamples[2].header, "Location", "https://storage.example.com/uploads/2"),
 						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2")),
 				)
@@ -1063,9 +1057,6 @@ var _ = Describe("Upload", func() {
 					Entry("Upload-Limit with negative value", "Upload-Limit", "max-size=-1"),
 					Entry("empty Location", "Location", ""),
 					Entry("Location is not a URL", "Location", "http://[::1/x"),
-					Entry("empty Upload-Complete", "Upload-Complete", ""),
-					Entry(`Upload-Complete "yes"`, "Upload-Complete", "yes"),
-					Entry(`Upload-Complete "?2"`, "Upload-Complete", "?2"),
 				)
 				DescribeTable("should return (0, protocol error) on duplicated header in 104",
 					func(key, value string) {
@@ -1087,7 +1078,6 @@ var _ = Describe("Upload", func() {
 					Entry("Upload-Offset", "Upload-Offset", "15"),
 					Entry("Upload-Limit", "Upload-Limit", tLimitOther.header),
 					Entry("Location", "Location", "/uploads/2"),
-					Entry("Upload-Complete", "Upload-Complete", "?0"),
 				)
 				DescribeTable("should return (confirmed size, protocol error) on Upload-Offset beyond the upload length in the next 104",
 					func(length int64, beyondOffset string) {
@@ -1470,9 +1460,10 @@ var _ = Describe("Upload", func() {
 						Ω(u.complete).Should(BeTrue())
 						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 					},
-					Entry("unrelated headers in 104",
-						i104("Upload-Offset", "13", "Content-Location", "/other", "X-Foo", "bar"),
-						i104("Cache-Control", "no-store", "X-Bar", "baz")),
+					// Interim responses cannot contain Upload-Complete, so it is ignored regardless of its value
+					Entry("unrelated headers and Upload-Complete in 104",
+						i104("Upload-Offset", "13", "Content-Location", "/other", "X-Foo", "bar", "Upload-Complete", "?0"),
+						i104("Cache-Control", "no-store", "X-Bar", "baz", "Upload-Complete", "yes", "Upload-Complete", "")),
 					Entry("Upload-Length in 104", i104("Upload-Length", "100")),
 					Entry("Upload-Length in 104, not a number", i104("Upload-Length", "abc")),
 					Entry("Upload-Length in 104, negative", i104("Upload-Length", "-1")),
@@ -1566,13 +1557,6 @@ var _ = Describe("Upload", func() {
 					Entry("relative Location",
 						"/uploads/2", new(tLimitSamples[0].limits),
 						i104("Location", "/uploads/2")),
-					Entry(`Upload-Complete "?0"`,
-						"", new(tLimitSamples[0].limits),
-						i104("Upload-Complete", "?0")),
-					// The server reports the completion in advance, the request itself succeeds
-					Entry(`Upload-Complete "?1"`,
-						"", new(tLimitSamples[0].limits),
-						i104("Upload-Complete", "?1")),
 					Entry("all headers in one response",
 						"/uploads/2", new(tLimitOther.limits),
 						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2", "Upload-Offset", "15")),
@@ -2116,9 +2100,6 @@ var _ = Describe("Upload", func() {
 					Entry("Upload-Limit with negative value", "Upload-Limit", "max-size=-1"),
 					Entry("empty Location", "Location", ""),
 					Entry("Location is not a URL", "Location", "http://[::1/x"),
-					Entry("empty Upload-Complete", "Upload-Complete", ""),
-					Entry(`Upload-Complete "yes"`, "Upload-Complete", "yes"),
-					Entry(`Upload-Complete "?2"`, "Upload-Complete", "?2"),
 				)
 				DescribeTable("should return (0, protocol error) on duplicated header in 104",
 					func(key, value string) {
@@ -2140,7 +2121,6 @@ var _ = Describe("Upload", func() {
 					Entry("Upload-Offset", "Upload-Offset", "15"),
 					Entry("Upload-Limit", "Upload-Limit", tLimitOther.header),
 					Entry("Location", "Location", "/uploads/2"),
-					Entry("Upload-Complete", "Upload-Complete", "?0"),
 				)
 				DescribeTable("should return (confirmed size, protocol error) on Upload-Offset beyond the upload length in the next 104",
 					func(length int64, beyondOffset string) {
@@ -2483,7 +2463,6 @@ var _ = Describe("Upload", func() {
 				Entry("Upload-Offset is not a number", "Upload-Offset", "abc"),
 				Entry("Upload-Offset is negative", "Upload-Offset", "-1"),
 				Entry("Upload-Offset is greater than Upload-Length", "Upload-Offset", "101", "Upload-Length", "100"),
-				Entry("Upload-Complete", "Upload-Offset", "10", "Upload-Complete", "yes"),
 				Entry("Upload-Length is not a number", "Upload-Offset", "10", "Upload-Length", "abc"),
 				Entry("Upload-Length is negative", "Upload-Offset", "10", "Upload-Length", "-1"),
 				Entry("Upload-Limit", "Upload-Offset", "10", "Upload-Limit", tBadLimit),

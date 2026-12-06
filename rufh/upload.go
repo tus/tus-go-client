@@ -11,13 +11,11 @@ import (
 	"strconv"
 )
 
-// interimResponseHeaderWhitelist are the headers processed in interim responses. Upload-Length is not here: the length
-// is set only by the client, the server merely reports the already set length in response to the upload state request.
+// interimResponseHeaderWhitelist are the headers processed in interim responses.
 var interimResponseHeaderWhitelist = []string{
 	"Upload-Offset",
 	"Upload-Limit",
 	"Location",
-	"Upload-Complete",
 }
 
 // NewUpload returns an Upload for the resource at location, which may be an absolute URL or one relative to
@@ -533,15 +531,6 @@ func (u *Upload) processResponseHeader(key, value string) error {
 			return fmt.Errorf("parse: %w", err)
 		}
 		u.resumableLocation = loc
-	case "Upload-Complete":
-		switch value {
-		case "?0":
-			u.complete = false
-		case "?1":
-			u.complete = true
-		default:
-			return fmt.Errorf("unknown value: %q", value)
-		}
 	}
 
 	return nil
