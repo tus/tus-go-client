@@ -45,6 +45,7 @@ func NewUpload(location string, client Client) (*Upload, error) {
 //
 // Offset is advanced automatically as data is transferred, but before the first transfer it must match the offset
 // on the server, otherwise the transfer fails with [ErrOffsetsNotSynced]. Possible ways to synchronize offsets are:
+//   - use [Error.UploadOffset] to get the correct offset from the error
 //   - call [Upload.Sync] to adopt the server state
 //   - obtain an already synchronized Upload with [Client.GetUpload]
 //   - set Offset manually if it is known in advance
@@ -102,8 +103,8 @@ func NewUpload(location string, client Client) (*Upload, error) {
 type Upload struct {
 	// Offset is the current offset of the upload on the server. It is updated automatically as the data is
 	// transferred to the server. It must be synchronized with the server before the first data transfer,
-	// use Sync method for that. If it is not synchronized, the transfer attempt will end up with ErrOffsetsNotSynced
-	// error.
+	// use [Error.UploadOffset] or [Upload.Sync] method for that. If it is not synchronized, the transfer
+	// attempt will end up with ErrOffsetsNotSynced error.
 	Offset int64
 
 	// OnOffsetChange is called when Offset is automatically updated from the server response during the data transfer.
@@ -132,7 +133,7 @@ type Upload struct {
 // Note, that limits applied to the upload may differ from the server's global limits.
 //
 // Before the first transfer, Offset field must be equal to the server offset. If they not, Write returns
-// [ErrOffsetsNotSynced]. To synchronize the offsets, use Sync method.
+// [ErrOffsetsNotSynced]. To synchronize the offsets, use [Error.UploadOffset] or [Upload.Sync] method.
 //
 // If len(p) == 0, Write sends an empty request, which is a no-op.
 //
@@ -191,11 +192,11 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 //
 // Before sending the request, Finalize validates the data against the limits if they are known and returns
 // [ErrLimitsViolation] if the data does not satisfy them (except for minimum append size limit).
-// In this case you must adjust the data to satisfy the limits. To fetch and populate the upload limits, use Sync method.
-// Note, that limits applied to the upload may differ from the server's global limits.
+// In this case you must adjust the data to satisfy the limits. To fetch and populate the upload limits, use
+// [Upload.Sync] method. Note, that limits applied to the upload may differ from the server's global limits.
 //
 // Before the first transfer, Offset field must be equal to the server offset. If they not, Finalize returns
-// [ErrOffsetsNotSynced]. To synchronize the offsets, use Sync method.
+// [ErrOffsetsNotSynced]. To synchronize the offsets, use [Error.UploadOffset] or [Upload.Sync] method.
 //
 // If len(p) == 0, Finalize sends an empty request, which is a no-op.
 //

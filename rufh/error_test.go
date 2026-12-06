@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -447,6 +448,73 @@ var _ = Describe("Error", func() {
 			var target Error
 			Ω(errors.As(err, &target)).Should(BeTrue())
 			Ω(target.UploadFinalized()).Should(BeTrue())
+		})
+	})
+
+	Context("UploadOffset", func() {
+		It("should return -1 if response is nil", func() {
+			Ω(newError(ErrOffsetsNotSynced, nil, errors.New("boom")).UploadOffset()).Should(BeEquivalentTo(-1))
+		})
+		It("should return -1 for a bare sentinel", func() {
+			Ω(ErrOffsetsNotSynced.UploadOffset()).Should(BeEquivalentTo(-1))
+		})
+		It("should return -1 if the response has no headers", func() {
+			resp := testResponse(http.StatusConflict, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
+			Ω(resp.Header).Should(BeNil())
+			Ω(newError(ErrOffsetsNotSynced, resp, nil).UploadOffset()).Should(BeEquivalentTo(-1))
+		})
+		DescribeTable("should parse the Upload-Offset header",
+			func(status int, header http.Header, expect int64) {
+				resp := testResponse(status, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
+				resp.Header = header
+
+				Ω(newError(ErrOffsetsNotSynced, resp, nil).UploadOffset()).Should(Equal(expect))
+			},
+			Entry("positive value", http.StatusConflict, http.Header{"Upload-Offset": {"50"}}, int64(50)),
+			Entry("zero", http.StatusConflict, http.Header{"Upload-Offset": {"0"}}, int64(0)),
+			Entry("leading zeros", http.StatusConflict, http.Header{"Upload-Offset": {"007"}}, int64(7)),
+			Entry("max int64", http.StatusConflict, http.Header{"Upload-Offset": {"9223372036854775807"}}, int64(math.MaxInt64)),
+			Entry("non-409 status", http.StatusBadRequest, http.Header{"Upload-Offset": {"50"}}, int64(50)),
+			Entry("only the first value is considered", http.StatusConflict, http.Header{"Upload-Offset": {"50", "60"}}, int64(50)),
+			Entry("header is absent", http.StatusConflict, http.Header{"X-Foo": {"bar"}}, int64(-1)),
+			Entry("empty value", http.StatusConflict, http.Header{"Upload-Offset": {""}}, int64(-1)),
+			Entry("not a number", http.StatusConflict, http.Header{"Upload-Offset": {"abc"}}, int64(-1)),
+			Entry("fractional number", http.StatusConflict, http.Header{"Upload-Offset": {"1.5"}}, int64(-1)),
+			Entry("surrounding whitespace", http.StatusConflict, http.Header{"Upload-Offset": {" 50 "}}, int64(-1)),
+			Entry("int64 overflow", http.StatusConflict, http.Header{"Upload-Offset": {"9223372036854775808"}}, int64(-1)),
+			Entry("negative value", http.StatusConflict, http.Header{"Upload-Offset": {"-5"}}, int64(-1)),
+			Entry("negative one", http.StatusConflict, http.Header{"Upload-Offset": {"-1"}}, int64(-1)),
+			Entry("explicit plus sign", http.StatusConflict, http.Header{"Upload-Offset": {"+5"}}, int64(5)),
+		)
+		It("should read the header of a real response regardless of its case on the wire", func() {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header()["upload-offset"] = []string{"50"}
+				w.WriteHeader(http.StatusConflict)
+			}))
+			defer srv.Close()
+			resp, err := http.Get(srv.URL)
+			Ω(err).ShouldNot(HaveOccurred())
+			defer resp.Body.Close()
+
+			Ω(newError(ErrOffsetsNotSynced, resp, nil).UploadOffset()).Should(BeEquivalentTo(50))
+		})
+		It("should not depend on the original response after the error is built", func() {
+			resp := testResponse(http.StatusConflict, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
+			resp.Header = http.Header{"Upload-Offset": {"50"}}
+			err := newError(ErrOffsetsNotSynced, resp, nil)
+
+			resp.Header = http.Header{"Upload-Offset": {"60"}}
+			Ω(err.UploadOffset()).Should(BeEquivalentTo(50))
+		})
+		It("should be reachable through errors.As on a wrapped error", func() {
+			resp := testResponse(http.StatusConflict, &closeTrackingBody{Reader: strings.NewReader("")}, 0)
+			resp.Header = http.Header{"Upload-Offset": {"50"}}
+			err := fmt.Errorf("upload failed: %w", newError(ErrOffsetsNotSynced, resp, nil))
+
+			var target Error
+			Ω(errors.Is(err, ErrOffsetsNotSynced)).Should(BeTrue())
+			Ω(errors.As(err, &target)).Should(BeTrue())
+			Ω(target.UploadOffset()).Should(BeEquivalentTo(50))
 		})
 	})
 })

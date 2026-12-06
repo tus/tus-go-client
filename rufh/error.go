@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -114,11 +115,41 @@ func (e Error) UploadFinalized() bool {
 	return e.resp.Header.Get("Upload-Complete") == "?1"
 }
 
+// UploadOffset returns the upload offset reported in the Upload-Offset header of the error response.
+// It returns -1 if e carries no response or if the header is absent or not a valid non-negative integer.
+//
+// The protocol requires the server to include its current offset in a 409 Conflict response. After
+// [ErrOffsetsNotSynced], UploadOffset therefore allows the client to resynchronize Upload.Offset directly from
+// the error, avoiding the additional round trip performed by [Upload.Sync].
+//
+// Example:
+//
+//	_, err := upload.Write(data) // Write or Finalize
+//	var re rufh.Error
+//	if errors.Is(err, rufh.ErrOffsetsNotSynced) && errors.As(err, &re) {
+//		if v := re.UploadOffset(); v >= 0 {
+//			upload.Offset = v
+//		} else {
+//			log.Fatal("server did not return the offset in the response")
+//		}
+//	}
+func (e Error) UploadOffset() int64 {
+	if e.resp == nil {
+		return -1
+	}
+	if v := e.resp.Header.Get("Upload-Offset"); v != "" {
+		if offset, err := strconv.ParseInt(v, 10, 64); err == nil && offset >= 0 {
+			return offset
+		}
+	}
+	return -1
+}
+
 // IsErrorRetryable reports whether the operation that returned err may succeed if repeated.
 //
 // The following errors are retryable:
 //
-//   - [ErrOffsetsNotSynced]. Call [Upload.Reload] before repeating
+//   - [ErrOffsetsNotSynced]. Use [Error.UploadOffset] or call [Upload.Sync] before repeating
 //   - [ErrUnexpectedResponse] with status 408, 423, 429, 500, 502, 503 or 504
 //   - network errors, such as connection failures, timeouts and connections closed by the server
 //
