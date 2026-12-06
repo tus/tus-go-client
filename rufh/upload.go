@@ -349,7 +349,7 @@ func (u *Upload) SetLength(length int64) error {
 	if u.lengthSent {
 		return fmt.Errorf("length has been already sent to the server")
 	}
-	if u.limits != nil {
+	if u.limits != nil && length >= 0 {
 		if u.limits.MaxSize != nil && length > *u.limits.MaxSize {
 			return newError(ErrLimitsViolation, nil, fmt.Errorf("length exceeds maximum size %d", *u.limits.MaxSize))
 		}

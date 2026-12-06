@@ -3,10 +3,12 @@ package rufh
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
+	"reflect"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -108,6 +110,13 @@ var _ = Describe("Upload", func() {
 				Ω(errors.As(err, &ue)).Should(BeTrue())
 				Ω(u).Should(BeNil())
 			})
+		})
+	})
+
+	Context("type", func() {
+		// Upload holds mutable transfer state, so it must not be compared with == (or used as a map key)
+		It("should not be comparable", func() {
+			Ω(reflect.TypeFor[Upload]().Comparable()).Should(BeFalse())
 		})
 	})
 
@@ -227,6 +236,24 @@ var _ = Describe("Upload", func() {
 					Entry("len(p)=0", nil),
 					Entry("len(p)=11", tData),
 				)
+				It("should not send Content-Encoding even if the upload was created with it", func() {
+					srvMock.AddMocks(
+						tRequest(http.MethodPost, tUploadPath).
+							Header("Content-Encoding", expect.ToEqual("gzip")).
+							Reply(tReply(http.StatusCreated, "Location", "/uploads/1", "Upload-Limit", tLimitSamples[0].header)),
+						tRequest(http.MethodPatch, "/uploads/1", "Content-Encoding").
+							Header("Content-Type", expect.ToEqual("application/partial-upload")).
+							Header("Upload-Complete", expect.ToEqual("?0")).
+							Reply(tReply(http.StatusOK)),
+					)
+					u, err := testClient.InitiateUpload(-1, nil, "application/gzip", "gzip")
+					Ω(err).ShouldNot(HaveOccurred())
+
+					n, err := u.Write(tData)
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(n).Should(Equal(len(tData)))
+					Ω(script.receivedBodies()).Should(Equal([][]byte{{}, tData}))
+				})
 			})
 			Context("request+response, no interim responses", func() {
 				DescribeTable("should return (len(p), nil) and advance the offset by len(p) on 2xx",
@@ -312,16 +339,6 @@ var _ = Describe("Upload", func() {
 					Ω(u.length).Should(BeEquivalentTo(100))
 					Ω(u.complete).Should(BeFalse())
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-				})
-				It("should call OnOffsetChange with the new offset", func() {
-					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
-					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
-					var calls []int64
-					u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
-
-					_, err := u.Write(tData)
-					Ω(err).ShouldNot(HaveOccurred())
-					Ω(calls).Should(Equal([]int64{10 + int64(len(tData))}))
 				})
 			})
 			Context("request+response+interim responses", func() {
@@ -435,6 +452,31 @@ var _ = Describe("Upload", func() {
 					Entry("Upload-Length in 104, empty", i104("Upload-Length", "")),
 					Entry("Upload-Length in 104, duplicated", i104("Upload-Length", "100", "Upload-Length", "100")),
 					Entry("Upload-Length in 104, along with Upload-Offset", i104("Upload-Length", "12", "Upload-Offset", "15")),
+				)
+				// OnOffsetChange is called on each 104 carrying Upload-Offset, and then on the final 2xx response.
+				// 104 without Upload-Offset must not trigger it.
+				DescribeTable("should call OnOffsetChange with the new offset",
+					func(expectCalls []int64, interim ...interimResponse) {
+						script.set(false, interim...)
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+						var calls []int64
+						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+
+						_, err := u.Write(tData)
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(calls).Should(Equal(expectCalls))
+					},
+					Entry("no 104", []int64{21}),
+					Entry("one 104 without headers", []int64{21}, i104()),
+					Entry("one 104 without Upload-Offset, with other headers", []int64{21},
+						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2", "Upload-Complete", "?0")),
+					Entry("one 104 with Upload-Offset", []int64{15, 21}, i104("Upload-Offset", "15")),
+					Entry("one 104 with Upload-Offset +len(p)", []int64{21, 21}, i104("Upload-Offset", "21")),
+					Entry("two consecutive 104 with the same Upload-Offset", []int64{15, 15, 21},
+						i104("Upload-Offset", "15"), i104("Upload-Offset", "15")),
+					Entry("104 with and without Upload-Offset interleaved", []int64{13, 17, 21},
+						i104(), i104("Upload-Offset", "13"), i104("X-Foo", "bar"), i104("Upload-Offset", "17"), i104()),
 				)
 				It("should ignore other 1xx responses", func() {
 					other := interimResponse{code: http.StatusEarlyHints, header: http.Header{
@@ -792,6 +834,71 @@ var _ = Describe("Upload", func() {
 					Entry("500, no Upload-Complete", http.StatusInternalServerError, ""),
 					Entry(`503, Upload-Complete "?1"`, http.StatusServiceUnavailable, "?1"),
 					Entry("503, no Upload-Complete", http.StatusServiceUnavailable, ""),
+				)
+				DescribeTable("should return (0, unexpected response error) on 3xx with Location returned by HTTP client",
+					func(status int) {
+						// HTTP client returning the response as is, without any redirect handling
+						testClient.Client = tDoFunc(func(req *http.Request) (*http.Response, error) {
+							return http.DefaultTransport.RoundTrip(req)
+						})
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(status,
+							"Location", "/uploads/redirected", "Upload-Offset", "50", "Upload-Complete", "?1")))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+
+						n, err := u.Write(tData)
+						Ω(err).Should(MatchError(ErrUnexpectedResponse))
+						Ω(tErrResponse(err)).Should(And(
+							HaveHTTPStatus(status),
+							HaveHTTPHeaderWithValue("Location", "/uploads/redirected"),
+							HaveHTTPBody([]byte(tErrBody)),
+						))
+						Ω(script.receivedBodies()).Should(HaveLen(1)) // redirect is not followed
+						Ω(n).Should(BeZero())
+						Ω(u.Offset).Should(BeEquivalentTo(10))
+						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+						Ω(u.FinalizedLocation()).Should(BeEmpty())
+						Ω(u.length).Should(BeEquivalentTo(100))
+						Ω(u.complete).Should(BeFalse())
+						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+					},
+					Entry("301", http.StatusMovedPermanently),
+					Entry("302", http.StatusFound),
+					Entry("303", http.StatusSeeOther),
+					Entry("307", http.StatusTemporaryRedirect),
+					Entry("308", http.StatusPermanentRedirect),
+				)
+				DescribeTable("should return (0, unexpected response error) on 3xx with Location when redirects are disabled in http.Client",
+					func(status int) {
+						testClient.Client = &http.Client{
+							CheckRedirect: func(*http.Request, []*http.Request) error {
+								return http.ErrUseLastResponse
+							},
+						}
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(status,
+							"Location", "/uploads/redirected", "Upload-Offset", "50", "Upload-Complete", "?1")))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+
+						n, err := u.Write(tData)
+						Ω(err).Should(MatchError(ErrUnexpectedResponse))
+						Ω(tErrResponse(err)).Should(And(
+							HaveHTTPStatus(status),
+							HaveHTTPHeaderWithValue("Location", "/uploads/redirected"),
+							HaveHTTPBody([]byte(tErrBody)),
+						))
+						Ω(script.receivedBodies()).Should(HaveLen(1)) // redirect is not followed
+						Ω(n).Should(BeZero())
+						Ω(u.Offset).Should(BeEquivalentTo(10))
+						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+						Ω(u.FinalizedLocation()).Should(BeEmpty())
+						Ω(u.length).Should(BeEquivalentTo(100))
+						Ω(u.complete).Should(BeFalse())
+						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+					},
+					Entry("301", http.StatusMovedPermanently),
+					Entry("302", http.StatusFound),
+					Entry("303", http.StatusSeeOther),
+					Entry("307", http.StatusTemporaryRedirect),
+					Entry("308", http.StatusPermanentRedirect),
 				)
 				It("should return (0, error) on connection loss", func() {
 					script.set(true)
@@ -1167,6 +1274,24 @@ var _ = Describe("Upload", func() {
 					Entry("len(p)=0", nil),
 					Entry("len(p)=11", tData),
 				)
+				It("should not send Content-Encoding even if the upload was created with it", func() {
+					srvMock.AddMocks(
+						tRequest(http.MethodPost, tUploadPath).
+							Header("Content-Encoding", expect.ToEqual("gzip")).
+							Reply(tReply(http.StatusCreated, "Location", "/uploads/1", "Upload-Limit", tLimitSamples[0].header)),
+						tRequest(http.MethodPatch, "/uploads/1", "Content-Encoding").
+							Header("Content-Type", expect.ToEqual("application/partial-upload")).
+							Header("Upload-Complete", expect.ToEqual("?1")).
+							Reply(tReply(http.StatusOK, "Upload-Complete", "?1")),
+					)
+					u, err := testClient.InitiateUpload(-1, nil, "application/gzip", "gzip")
+					Ω(err).ShouldNot(HaveOccurred())
+
+					n, err := u.Finalize(tData)
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(n).Should(Equal(len(tData)))
+					Ω(script.receivedBodies()).Should(Equal([][]byte{{}, tData}))
+				})
 			})
 			Context("request+response, no interim responses", func() {
 				DescribeTable("should return (len(p), nil), advance the offset and complete the upload with finalized location on 2xx",
@@ -1262,16 +1387,6 @@ var _ = Describe("Upload", func() {
 					Ω(u.complete).Should(BeTrue())
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 				})
-				It("should call OnOffsetChange with the new offset", func() {
-					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
-					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
-					var calls []int64
-					u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
-
-					_, err := u.Finalize(tData)
-					Ω(err).ShouldNot(HaveOccurred())
-					Ω(calls).Should(Equal([]int64{10 + int64(len(tData))}))
-				})
 			})
 			Context("request+response+interim responses", func() {
 				DescribeTable("should return (len(p), nil), advance the offset and complete the upload on 2xx with Upload-Complete=?1",
@@ -1364,6 +1479,31 @@ var _ = Describe("Upload", func() {
 					Entry("Upload-Length in 104, empty", i104("Upload-Length", "")),
 					Entry("Upload-Length in 104, duplicated", i104("Upload-Length", "100", "Upload-Length", "100")),
 					Entry("Upload-Length in 104, along with Upload-Offset", i104("Upload-Length", "12", "Upload-Offset", "15")),
+				)
+				// OnOffsetChange is called on each 104 carrying Upload-Offset, and then on the final 2xx response.
+				// 104 without Upload-Offset must not trigger it.
+				DescribeTable("should call OnOffsetChange with the new offset",
+					func(expectCalls []int64, interim ...interimResponse) {
+						script.set(false, interim...)
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+						var calls []int64
+						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+
+						_, err := u.Finalize(tData)
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(calls).Should(Equal(expectCalls))
+					},
+					Entry("no 104", []int64{21}),
+					Entry("one 104 without headers", []int64{21}, i104()),
+					Entry("one 104 without Upload-Offset, with other headers", []int64{21},
+						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2")),
+					Entry("one 104 with Upload-Offset", []int64{15, 21}, i104("Upload-Offset", "15")),
+					Entry("one 104 with Upload-Offset +len(p)", []int64{21, 21}, i104("Upload-Offset", "21")),
+					Entry("two consecutive 104 with the same Upload-Offset", []int64{15, 15, 21},
+						i104("Upload-Offset", "15"), i104("Upload-Offset", "15")),
+					Entry("104 with and without Upload-Offset interleaved", []int64{13, 17, 21},
+						i104(), i104("Upload-Offset", "13"), i104("X-Foo", "bar"), i104("Upload-Offset", "17"), i104()),
 				)
 				It("should ignore other 1xx responses", func() {
 					other := interimResponse{code: http.StatusEarlyHints, header: http.Header{
@@ -1743,6 +1883,71 @@ var _ = Describe("Upload", func() {
 					Entry("500, no Upload-Complete", http.StatusInternalServerError, ""),
 					Entry(`503, Upload-Complete "?1"`, http.StatusServiceUnavailable, "?1"),
 					Entry("503, no Upload-Complete", http.StatusServiceUnavailable, ""),
+				)
+				DescribeTable("should return (0, unexpected response error) on 3xx with Location returned by HTTP client",
+					func(status int) {
+						// HTTP client returning the response as is, without any redirect handling
+						testClient.Client = tDoFunc(func(req *http.Request) (*http.Response, error) {
+							return http.DefaultTransport.RoundTrip(req)
+						})
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(status,
+							"Location", "/uploads/redirected", "Upload-Offset", "50")))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+
+						n, err := u.Finalize(tData)
+						Ω(err).Should(MatchError(ErrUnexpectedResponse))
+						Ω(tErrResponse(err)).Should(And(
+							HaveHTTPStatus(status),
+							HaveHTTPHeaderWithValue("Location", "/uploads/redirected"),
+							HaveHTTPBody([]byte(tErrBody)),
+						))
+						Ω(script.receivedBodies()).Should(HaveLen(1)) // redirect is not followed
+						Ω(n).Should(BeZero())
+						Ω(u.Offset).Should(BeEquivalentTo(10))
+						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+						Ω(u.FinalizedLocation()).Should(BeEmpty()) // Location in 3xx is not the finalized location
+						Ω(u.length).Should(BeEquivalentTo(100))
+						Ω(u.complete).Should(BeFalse())
+						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+					},
+					Entry("301", http.StatusMovedPermanently),
+					Entry("302", http.StatusFound),
+					Entry("303", http.StatusSeeOther),
+					Entry("307", http.StatusTemporaryRedirect),
+					Entry("308", http.StatusPermanentRedirect),
+				)
+				DescribeTable("should return (0, unexpected response error) on 3xx with Location when redirects are disabled in http.Client",
+					func(status int) {
+						testClient.Client = &http.Client{
+							CheckRedirect: func(*http.Request, []*http.Request) error {
+								return http.ErrUseLastResponse
+							},
+						}
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(status,
+							"Location", "/uploads/redirected", "Upload-Offset", "50")))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+
+						n, err := u.Finalize(tData)
+						Ω(err).Should(MatchError(ErrUnexpectedResponse))
+						Ω(tErrResponse(err)).Should(And(
+							HaveHTTPStatus(status),
+							HaveHTTPHeaderWithValue("Location", "/uploads/redirected"),
+							HaveHTTPBody([]byte(tErrBody)),
+						))
+						Ω(script.receivedBodies()).Should(HaveLen(1)) // redirect is not followed
+						Ω(n).Should(BeZero())
+						Ω(u.Offset).Should(BeEquivalentTo(10))
+						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+						Ω(u.FinalizedLocation()).Should(BeEmpty()) // Location in 3xx is not the finalized location
+						Ω(u.length).Should(BeEquivalentTo(100))
+						Ω(u.complete).Should(BeFalse())
+						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+					},
+					Entry("301", http.StatusMovedPermanently),
+					Entry("302", http.StatusFound),
+					Entry("303", http.StatusSeeOther),
+					Entry("307", http.StatusTemporaryRedirect),
+					Entry("308", http.StatusPermanentRedirect),
 				)
 				It("should return (0, error) on connection loss", func() {
 					script.set(true)
@@ -2168,6 +2373,69 @@ var _ = Describe("Upload", func() {
 				Entry("500", http.StatusInternalServerError, ErrUnexpectedResponse),
 				Entry("503", http.StatusServiceUnavailable, ErrUnexpectedResponse),
 			)
+			DescribeTable("should return (0, unexpected response error) on 3xx with Location returned by HTTP client",
+				func(status int) {
+					// HTTP client returning the response as is, without any redirect handling
+					testClient.Client = tDoFunc(func(req *http.Request) (*http.Response, error) {
+						return http.DefaultTransport.RoundTrip(req)
+					})
+					srvMock.AddMocks(tRequest(http.MethodHead, "/uploads/1").Reply(tReply(status,
+						"Location", "/uploads/redirected", "Upload-Offset", "10", "Upload-Length", "100", "Upload-Complete", "?0")))
+					u := newSyncUpload(srvMock.URL() + "/uploads/1")
+
+					offset, err := u.Sync()
+					Ω(err).Should(MatchError(ErrUnexpectedResponse))
+					Ω(tErrResponse(err)).Should(And( // HEAD response has no body
+						HaveHTTPStatus(status),
+						HaveHTTPHeaderWithValue("Location", "/uploads/redirected"),
+					))
+					Ω(script.receivedBodies()).Should(HaveLen(1)) // redirect is not followed
+					Ω(offset).Should(BeZero())
+					Ω(u.Offset).Should(BeEquivalentTo(7))
+					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+					Ω(u.FinalizedLocation()).Should(Equal("https://cdn.example.com/files/old"))
+					Ω(u.length).Should(BeEquivalentTo(50))
+					Ω(u.complete).Should(BeTrue())
+					Ω(u.limits).Should(Equal(new(tLimitSamples[1].limits)))
+				},
+				Entry("301", http.StatusMovedPermanently),
+				Entry("302", http.StatusFound),
+				Entry("303", http.StatusSeeOther),
+				Entry("307", http.StatusTemporaryRedirect),
+				Entry("308", http.StatusPermanentRedirect),
+			)
+			DescribeTable("should return (0, unexpected response error) on 3xx with Location when redirects are disabled in http.Client",
+				func(status int) {
+					testClient.Client = &http.Client{
+						CheckRedirect: func(*http.Request, []*http.Request) error {
+							return http.ErrUseLastResponse
+						},
+					}
+					srvMock.AddMocks(tRequest(http.MethodHead, "/uploads/1").Reply(tReply(status,
+						"Location", "/uploads/redirected", "Upload-Offset", "10", "Upload-Length", "100", "Upload-Complete", "?0")))
+					u := newSyncUpload(srvMock.URL() + "/uploads/1")
+
+					offset, err := u.Sync()
+					Ω(err).Should(MatchError(ErrUnexpectedResponse))
+					Ω(tErrResponse(err)).Should(And( // HEAD response has no body
+						HaveHTTPStatus(status),
+						HaveHTTPHeaderWithValue("Location", "/uploads/redirected"),
+					))
+					Ω(script.receivedBodies()).Should(HaveLen(1)) // redirect is not followed
+					Ω(offset).Should(BeZero())
+					Ω(u.Offset).Should(BeEquivalentTo(7))
+					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+					Ω(u.FinalizedLocation()).Should(Equal("https://cdn.example.com/files/old"))
+					Ω(u.length).Should(BeEquivalentTo(50))
+					Ω(u.complete).Should(BeTrue())
+					Ω(u.limits).Should(Equal(new(tLimitSamples[1].limits)))
+				},
+				Entry("301", http.StatusMovedPermanently),
+				Entry("302", http.StatusFound),
+				Entry("303", http.StatusSeeOther),
+				Entry("307", http.StatusTemporaryRedirect),
+				Entry("308", http.StatusPermanentRedirect),
+			)
 			DescribeTable("should return (0, protocol error) on 2xx without Upload-Offset",
 				func(uploadComplete, length, limit string) {
 					srvMock.AddMocks(tRequest(http.MethodHead, "/uploads/1").Reply(tReply(http.StatusOK,
@@ -2221,6 +2489,382 @@ var _ = Describe("Upload", func() {
 				Entry("Upload-Limit", "Upload-Offset", "10", "Upload-Limit", tBadLimit),
 				Entry("all headers incorrect", "Upload-Offset", "abc", "Upload-Complete", "yes", "Upload-Length", "-1", "Upload-Limit", tBadLimit),
 			)
+		})
+	})
+
+	Context("Bare", func() {
+		It("should return true for the upload created by NewUpload", func() {
+			u, err := NewUpload("/uploads/1", *testClient)
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(u.Bare()).Should(BeTrue())
+		})
+		DescribeTable("should return true if limits are not known regardless of other state",
+			func(u Upload) {
+				Ω(u.Bare()).Should(BeTrue())
+			},
+			Entry("zero value", Upload{}),
+			Entry("offset, length, completed, finalized location are set",
+				Upload{Offset: 10, length: 100, complete: true, lengthSent: true, finalizedLocation: "/files/1"}),
+		)
+		DescribeTable("should return false if limits are known",
+			func(limits *Limits) {
+				u := Upload{limits: limits, length: -1}
+				Ω(u.Bare()).Should(BeFalse())
+			},
+			Entry("empty limits", &Limits{}),
+			Entry("max-size=1000", new(tLimitSamples[0].limits)),
+			Entry("all limits", new(tLimitSamples[2].limits)),
+		)
+		It("should return false after the upload is synchronized", func() {
+			srvMock.AddMocks(tRequest(http.MethodHead, "/uploads/1").
+				Reply(tReply(http.StatusOK, "Upload-Offset", "10", "Upload-Limit", tLimitSamples[0].header)))
+			u, err := NewUpload(srvMock.URL()+"/uploads/1", *testClient)
+			Ω(err).ShouldNot(HaveOccurred())
+
+			_, err = u.Sync()
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(u.Bare()).Should(BeFalse())
+		})
+	})
+
+	Context("Seek", func() {
+		Context("happy path", func() {
+			DescribeTable("should set and return the new offset",
+				func(offset, length, seekOffset int64, whence int, expect int64) {
+					u := Upload{Offset: offset, length: length}
+
+					res, err := u.Seek(seekOffset, whence)
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(res).Should(Equal(expect))
+					Ω(u.Offset).Should(Equal(expect))
+					Ω(u.length).Should(Equal(length))
+				},
+				// io.SeekStart
+				Entry("SeekStart, length -1, to 0", int64(10), int64(-1), int64(0), io.SeekStart, int64(0)),
+				Entry("SeekStart, length -1, to 5", int64(10), int64(-1), int64(5), io.SeekStart, int64(5)),
+				Entry("SeekStart, length -1, to 1000", int64(10), int64(-1), int64(1000), io.SeekStart, int64(1000)),
+				Entry("SeekStart, length 100, to 0", int64(10), int64(100), int64(0), io.SeekStart, int64(0)),
+				Entry("SeekStart, length 100, to 50", int64(10), int64(100), int64(50), io.SeekStart, int64(50)),
+				Entry("SeekStart, length 100, to 100", int64(10), int64(100), int64(100), io.SeekStart, int64(100)),
+				Entry("SeekStart, length 100, beyond length is clamped", int64(10), int64(100), int64(150), io.SeekStart, int64(100)),
+				Entry("SeekStart, length 0, beyond length is clamped", int64(0), int64(0), int64(5), io.SeekStart, int64(0)),
+				// io.SeekCurrent
+				Entry("SeekCurrent, length -1, +0", int64(10), int64(-1), int64(0), io.SeekCurrent, int64(10)),
+				Entry("SeekCurrent, length -1, +5", int64(10), int64(-1), int64(5), io.SeekCurrent, int64(15)),
+				Entry("SeekCurrent, length -1, -10", int64(10), int64(-1), int64(-10), io.SeekCurrent, int64(0)),
+				Entry("SeekCurrent, length 100, +5", int64(10), int64(100), int64(5), io.SeekCurrent, int64(15)),
+				Entry("SeekCurrent, length 100, -5", int64(10), int64(100), int64(-5), io.SeekCurrent, int64(5)),
+				Entry("SeekCurrent, length 100, up to length", int64(10), int64(100), int64(90), io.SeekCurrent, int64(100)),
+				Entry("SeekCurrent, length 100, beyond length is clamped", int64(10), int64(100), int64(200), io.SeekCurrent, int64(100)),
+				// io.SeekEnd
+				Entry("SeekEnd, length 100, +0", int64(10), int64(100), int64(0), io.SeekEnd, int64(100)),
+				Entry("SeekEnd, length 100, -30", int64(10), int64(100), int64(-30), io.SeekEnd, int64(70)),
+				Entry("SeekEnd, length 100, -100", int64(10), int64(100), int64(-100), io.SeekEnd, int64(0)),
+				Entry("SeekEnd, length 100, beyond length is clamped", int64(10), int64(100), int64(5), io.SeekEnd, int64(100)),
+				Entry("SeekEnd, length 0, +0", int64(0), int64(0), int64(0), io.SeekEnd, int64(0)),
+			)
+			It("should not call OnOffsetChange and not contact the server", func() {
+				testClient.DoRequest = func(*http.Request, func(int, textproto.MIMEHeader) error) (*http.Response, error) {
+					Fail("unexpected request")
+					return nil, nil
+				}
+				u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+				u.OnOffsetChange = func(int64) { Fail("OnOffsetChange must not be called") }
+
+				res, err := u.Seek(20, io.SeekStart)
+				Ω(err).ShouldNot(HaveOccurred())
+				Ω(res).Should(BeEquivalentTo(20))
+			})
+		})
+		Context("error path", func() {
+			DescribeTable("should return (current offset, error) and keep the offset",
+				func(length, seekOffset int64, whence int, errSubstr string) {
+					u := Upload{Offset: 10, length: length}
+
+					res, err := u.Seek(seekOffset, whence)
+					Ω(err).Should(MatchError(ContainSubstring(errSubstr)))
+					Ω(res).Should(BeEquivalentTo(10))
+					Ω(u.Offset).Should(BeEquivalentTo(10))
+				},
+				Entry("SeekEnd, length -1", int64(-1), int64(0), io.SeekEnd, "unknown size"),
+				Entry("SeekEnd, length -1, negative offset", int64(-1), int64(-5), io.SeekEnd, "unknown size"),
+				Entry("unknown whence, length -1", int64(-1), int64(0), 3, "unknown whence"),
+				Entry("unknown whence, length 100", int64(100), int64(0), -1, "unknown whence"),
+			)
+			DescribeTable("should return (negative offset, error) and keep the offset if the result is negative",
+				func(length, seekOffset int64, whence int, expect int64) {
+					u := Upload{Offset: 10, length: length}
+
+					res, err := u.Seek(seekOffset, whence)
+					Ω(err).Should(MatchError(ContainSubstring("negative")))
+					Ω(res).Should(Equal(expect))
+					Ω(u.Offset).Should(BeEquivalentTo(10))
+				},
+				Entry("SeekStart, length -1", int64(-1), int64(-1), io.SeekStart, int64(-1)),
+				Entry("SeekStart, length 100", int64(100), int64(-5), io.SeekStart, int64(-5)),
+				Entry("SeekCurrent, length -1", int64(-1), int64(-11), io.SeekCurrent, int64(-1)),
+				Entry("SeekCurrent, length 100", int64(100), int64(-20), io.SeekCurrent, int64(-10)),
+				Entry("SeekEnd, length 100", int64(100), int64(-101), io.SeekEnd, int64(-1)),
+			)
+		})
+	})
+
+	Context("Length", func() {
+		It("should return -1 for the upload created by NewUpload", func() {
+			u, err := NewUpload("/uploads/1", *testClient)
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(u.Length()).Should(BeEquivalentTo(-1))
+		})
+		DescribeTable("should return the length",
+			func(length int64) {
+				u := Upload{length: length}
+				Ω(u.Length()).Should(Equal(length))
+			},
+			Entry("unknown", int64(-1)),
+			Entry("zero", int64(0)),
+			Entry("100", int64(100)),
+		)
+		It("should return the length set by SetLength", func() {
+			u, err := NewUpload("/uploads/1", *testClient)
+			Ω(err).ShouldNot(HaveOccurred())
+
+			Ω(u.SetLength(100)).Should(Succeed())
+			Ω(u.Length()).Should(BeEquivalentTo(100))
+		})
+	})
+
+	Context("SetLength", func() {
+		Context("happy path", func() {
+			DescribeTable("should set the length if limits are unknown",
+				func(initial, length int64) {
+					u := Upload{length: initial}
+
+					Ω(u.SetLength(length)).Should(Succeed())
+					Ω(u.length).Should(Equal(length))
+					Ω(u.lengthSent).Should(BeFalse())
+				},
+				Entry("from -1 to -1", int64(-1), int64(-1)),
+				Entry("from -1 to 0", int64(-1), int64(0)),
+				Entry("from -1 to 100", int64(-1), int64(100)),
+				Entry("from 100 to 200", int64(100), int64(200)),
+				Entry("from 100 to -1", int64(100), int64(-1)),
+			)
+			DescribeTable("should set the length if it fits the size limits and ignore the append limits",
+				func(length int64, limits *Limits) {
+					u := Upload{length: -1, limits: limits}
+
+					Ω(u.SetLength(length)).Should(Succeed())
+					Ω(u.length).Should(Equal(length))
+					Ω(u.limits).Should(Equal(limits))
+				},
+				Entry("empty limits, length 0", int64(0), &Limits{}),
+				Entry("max-size=1000, length 1000", int64(1000), new(tLimitSamples[0].limits)),
+				Entry("max-size=1000, length 0", int64(0), new(tLimitSamples[0].limits)),
+				Entry("min-size=10, max-size=1000, length 10", int64(10), new(tLimitSamples[2].limits)),
+				Entry("min-size=10, max-size=1000, length 1000", int64(1000), new(tLimitSamples[2].limits)),
+				Entry("min-size=10, max-size=1000, length 500", int64(500), new(tLimitSamples[2].limits)),
+				Entry("append limits violated by length",
+					int64(3), &Limits{MinAppendSize: 5, MaxAppendSize: new(int64(1))}),
+			)
+			DescribeTable("should reset the length to unknown ignoring the size limits",
+				func(limits *Limits) {
+					u := Upload{length: 100, limits: limits}
+
+					Ω(u.SetLength(-1)).Should(Succeed())
+					Ω(u.length).Should(BeEquivalentTo(-1))
+					Ω(u.limits).Should(Equal(limits))
+				},
+				Entry("empty limits", &Limits{}),
+				Entry("max-size=1000", new(tLimitSamples[0].limits)),
+				Entry("min-size=10, max-size=1000", new(tLimitSamples[2].limits)),
+				Entry("max-size=0", &Limits{MaxSize: new(int64(0))}),
+			)
+			It("should not contact the server", func() {
+				testClient.DoRequest = func(*http.Request, func(int, textproto.MIMEHeader) error) (*http.Response, error) {
+					Fail("unexpected request")
+					return nil, nil
+				}
+				u := newTestUpload(srvMock.URL()+"/uploads/1", 10, -1)
+
+				Ω(u.SetLength(100)).Should(Succeed())
+				Ω(u.length).Should(BeEquivalentTo(100))
+			})
+			It("should send the length in the next request", func() {
+				srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
+					Header("Upload-Length", expect.ToEqual("100")).
+					Reply(tReply(http.StatusOK)))
+				u := newTestUpload(srvMock.URL()+"/uploads/1", 0, -1)
+
+				Ω(u.SetLength(100)).Should(Succeed())
+				_, err := u.Write(nil)
+				Ω(err).ShouldNot(HaveOccurred())
+			})
+		})
+		Context("error path", func() {
+			DescribeTable("should return error and keep the length if the length is invalid",
+				func(length int64) {
+					u := Upload{length: 100}
+
+					err := u.SetLength(length)
+					Ω(err).Should(MatchError(ContainSubstring("invalid length")))
+					Ω(u.length).Should(BeEquivalentTo(100))
+				},
+				Entry("-2", int64(-2)),
+				Entry("-100", int64(-100)),
+			)
+			DescribeTable("should return error and keep the length if the length has been sent",
+				func(length int64) {
+					u := Upload{length: 100, lengthSent: true}
+
+					err := u.SetLength(length)
+					Ω(err).Should(MatchError(ContainSubstring("already sent")))
+					Ω(u.length).Should(BeEquivalentTo(100))
+					Ω(u.lengthSent).Should(BeTrue())
+				},
+				Entry("same length", int64(100)),
+				Entry("other length", int64(200)),
+				Entry("unknown length", int64(-1)),
+			)
+			DescribeTable("should return limits error and keep the length if the length violates the size limits",
+				func(length int64, limits *Limits) {
+					u := Upload{length: 50, limits: limits}
+
+					err := u.SetLength(length)
+					Ω(err).Should(MatchError(ErrLimitsViolation))
+					Ω(tErrResponse(err)).Should(BeNil())
+					Ω(u.length).Should(BeEquivalentTo(50))
+					Ω(u.limits).Should(Equal(limits))
+				},
+				Entry("max-size=1000, length 1001", int64(1001), new(tLimitSamples[0].limits)),
+				Entry("max-size=0, length 1", int64(1), &Limits{MaxSize: new(int64(0))}),
+				Entry("min-size=10, max-size=1000, length 9", int64(9), new(tLimitSamples[2].limits)),
+				Entry("min-size=10, max-size=1000, length 0", int64(0), new(tLimitSamples[2].limits)),
+				Entry("min-size=10, max-size=1000, length 1001", int64(1001), new(tLimitSamples[2].limits)),
+			)
+		})
+	})
+
+	Context("ResumableLocation", func() {
+		DescribeTable("should return the resumable location",
+			func(loc string) {
+				l, err := url.Parse(loc)
+				Ω(err).ShouldNot(HaveOccurred())
+				u := Upload{resumableLocation: l, finalizedLocation: "https://cdn.example.com/files/1"}
+
+				Ω(u.ResumableLocation()).Should(Equal(loc))
+			},
+			Entry("absolute", "https://example.com/uploads/1"),
+			Entry("absolute with query", "https://example.com/uploads/1?token=abc"),
+			Entry("relative with leading slash", "/uploads/1"),
+			Entry("relative without leading slash", "uploads/1"),
+		)
+		It("should return empty string if the resumable location is nil", func() {
+			u := Upload{finalizedLocation: "https://cdn.example.com/files/1"}
+			Ω(u.ResumableLocation()).Should(BeEmpty())
+		})
+	})
+
+	Context("FinalizedLocation", func() {
+		DescribeTable("should return the finalized location",
+			func(loc string) {
+				u := Upload{resumableLocation: &url.URL{Path: "/uploads/1"}, finalizedLocation: loc}
+				Ω(u.FinalizedLocation()).Should(Equal(loc))
+			},
+			Entry("absolute", "https://cdn.example.com/files/1"),
+			Entry("relative", "/files/1"),
+		)
+		It("should return empty string for the upload created by NewUpload", func() {
+			u, err := NewUpload("/uploads/1", *testClient)
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(u.FinalizedLocation()).Should(BeEmpty())
+		})
+		It("should return empty string if the upload has no finalized location", func() {
+			u := Upload{resumableLocation: &url.URL{Path: "/uploads/1"}, complete: true}
+			Ω(u.FinalizedLocation()).Should(BeEmpty())
+		})
+	})
+
+	Context("Location", func() {
+		DescribeTable("should return the location",
+			func(resumable, finalized, expect string) {
+				u := Upload{finalizedLocation: finalized}
+				if resumable != "" {
+					l, err := url.Parse(resumable)
+					Ω(err).ShouldNot(HaveOccurred())
+					u.resumableLocation = l
+				}
+
+				Ω(u.Location()).Should(Equal(expect))
+			},
+			Entry("absolute resumable, no finalized", "https://example.com/uploads/1", "", "https://example.com/uploads/1"),
+			Entry("relative resumable, no finalized", "/uploads/1", "", "/uploads/1"),
+			Entry("absolute resumable, absolute finalized",
+				"https://example.com/uploads/1", "https://cdn.example.com/files/1", "https://cdn.example.com/files/1"),
+			Entry("relative resumable, relative finalized", "/uploads/1", "/files/1", "/files/1"),
+			Entry("same resumable and finalized", "/uploads/1", "/uploads/1", "/uploads/1"),
+			Entry("no resumable, finalized", "", "https://cdn.example.com/files/1", "https://cdn.example.com/files/1"),
+			Entry("no resumable, no finalized", "", "", ""),
+		)
+	})
+
+	Context("Limits", func() {
+		It("should return nil for the upload created by NewUpload", func() {
+			u, err := NewUpload("/uploads/1", *testClient)
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(u.Limits()).Should(BeNil())
+		})
+		DescribeTable("should return the limits",
+			func(limits *Limits) {
+				u := Upload{limits: limits}
+				Ω(u.Limits()).Should(BeIdenticalTo(limits))
+			},
+			Entry("empty", &Limits{}),
+			Entry("max-size=1000", new(tLimitSamples[0].limits)),
+			Entry("all limits", new(tLimitSamples[2].limits)),
+		)
+		It("should return the limits adopted by Sync", func() {
+			srvMock.AddMocks(tRequest(http.MethodHead, "/uploads/1").
+				Reply(tReply(http.StatusOK, "Upload-Offset", "10", "Upload-Limit", tLimitSamples[2].header)))
+			u, err := NewUpload(srvMock.URL()+"/uploads/1", *testClient)
+			Ω(err).ShouldNot(HaveOccurred())
+
+			_, err = u.Sync()
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(u.Limits()).Should(Equal(new(tLimitSamples[2].limits)))
+		})
+	})
+
+	Context("Completed", func() {
+		It("should return false for the upload created by NewUpload", func() {
+			u, err := NewUpload("/uploads/1", *testClient)
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(u.Completed()).Should(BeFalse())
+		})
+		DescribeTable("should return the completion state",
+			func(complete bool) {
+				u := Upload{complete: complete}
+				Ω(u.Completed()).Should(Equal(complete))
+			},
+			Entry("not completed", false),
+			Entry("completed", true),
+		)
+		It("should return true after Finalize", func() {
+			srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
+				Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
+			u := newTestUpload(srvMock.URL()+"/uploads/1", 0, -1)
+
+			_, err := u.Finalize(nil)
+			Ω(err).ShouldNot(HaveOccurred())
+			Ω(u.Completed()).Should(BeTrue())
+		})
+		It("should return true if the server forcibly completed the upload on error", func() {
+			srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
+				Reply(tReply(http.StatusBadRequest, "Upload-Complete", "?1")))
+			u := newTestUpload(srvMock.URL()+"/uploads/1", 0, -1)
+
+			_, err := u.Write(tData)
+			Ω(err).Should(HaveOccurred())
+			Ω(u.Completed()).Should(BeTrue())
 		})
 	})
 })

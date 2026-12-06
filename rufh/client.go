@@ -85,9 +85,6 @@ func NewClient(endpoint *url.URL) (*Client, error) {
 //		return http.DefaultClient.Do(req.WithContext(ctx))
 //	}
 //
-// Note, that in this example the context is canceled before the response body is read, so the body will not get
-// to the [Error.Response] if the request fails.
-//
 // # Redirects
 //
 // [http.Client] follows up to 10 redirects by default, and this library does not change this behavior. However,
