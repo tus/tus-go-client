@@ -12,6 +12,44 @@ import (
 func ptr(v int64) *int64 { return &v }
 
 var _ = Describe("Limits", func() {
+	Context("IsZero", func() {
+		DescribeTable("should report whether the limits are empty",
+			func(limits rufh.Limits, expected bool) {
+				Expect(limits.IsZero()).Should(Equal(expected))
+			},
+			Entry("zero value", rufh.Limits{}, true),
+			Entry("MaxSize set", rufh.Limits{MaxSize: ptr(1)}, false),
+			Entry("MaxSize set to zero", rufh.Limits{MaxSize: ptr(0)}, false),
+			Entry("MinSize set", rufh.Limits{MinSize: 1}, false),
+			Entry("MaxAppendSize set", rufh.Limits{MaxAppendSize: ptr(1)}, false),
+			Entry("MaxAppendSize set to zero", rufh.Limits{MaxAppendSize: ptr(0)}, false),
+			Entry("MinAppendSize set", rufh.Limits{MinAppendSize: 1}, false),
+			Entry("MaxAge set", rufh.Limits{MaxAge: time.Second}, false),
+			Entry("all fields set",
+				rufh.Limits{MaxSize: ptr(1000), MinSize: 10, MaxAppendSize: ptr(500), MinAppendSize: 5, MaxAge: time.Hour},
+				false,
+			),
+		)
+
+		It("should be true after unmarshalling an empty dictionary", func() {
+			res := rufh.Limits{MinSize: 1}
+			Expect(res.UnmarshalText([]byte(""))).Should(Succeed())
+			Expect(res.IsZero()).Should(BeTrue())
+		})
+
+		It("should be true after unmarshalling only unknown fields", func() {
+			var res rufh.Limits
+			Expect(res.UnmarshalText([]byte(`foo=1, bar="baz"`))).Should(Succeed())
+			Expect(res.IsZero()).Should(BeTrue())
+		})
+
+		It("should be false after unmarshalling an explicit zero max-size", func() {
+			var res rufh.Limits
+			Expect(res.UnmarshalText([]byte("max-size=0"))).Should(Succeed())
+			Expect(res.IsZero()).Should(BeFalse())
+		})
+	})
+
 	Context("UnmarshalText", func() {
 		DescribeTable("should deserialize dictionary into fields",
 			func(text string, expected rufh.Limits) {

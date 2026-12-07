@@ -575,7 +575,7 @@ var _ = Describe("Client", func() {
 					Entry("400 with Upload-Complete=?1", http.StatusBadRequest, "?1", ErrUnexpectedResponse),
 					Entry("500 with Upload-Complete=?1", http.StatusInternalServerError, "?1", ErrUnexpectedResponse),
 				)
-				DescribeTable("should return (nil, protocol error) on 2xx with incorrect Location",
+				DescribeTable("should return (nil, protocol error) on 2xx without correct Location",
 					func(kv ...string) {
 						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, kv...)))
 
@@ -586,6 +586,30 @@ var _ = Describe("Client", func() {
 					},
 					Entry("without Upload-Limit", "Location", "http://[::1/x"),
 					Entry("with incorrect Upload-Limit", "Location", "http://[::1/x", "Upload-Limit", tBadLimit),
+					Entry("no Location, Upload-Limit not a dictionary of integers", "Upload-Limit", tBadLimit),
+					Entry("no Location, Upload-Limit negative value", "Upload-Limit", "max-size=-1"),
+					Entry("no Location, Upload-Limit min greater than max", "Upload-Limit", "min-size=10, max-size=5"),
+				)
+				DescribeTable("should return (finalized upload, protocol error) on 2xx with correct Location and incorrect Upload-Limit",
+					func(limit string) {
+						const loc = "https://storage.example.com/uploads/1"
+						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated, "Location", loc, "Upload-Limit", limit)))
+
+						u, err := testClient.SubmitUpload(tData, "", "")
+						Ω(err).Should(MatchError(ErrProtocol))
+						Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusCreated), HaveHTTPBody([]byte(tErrBody))))
+						// Correct Location in 2xx makes the upload finalized despite the incorrect Upload-Limit
+						Ω(u).ShouldNot(BeNil())
+						Ω(u.ResumableLocation()).Should(BeEmpty())
+						Ω(u.FinalizedLocation()).Should(Equal(loc))
+						Ω(u.Offset).Should(BeEquivalentTo(len(tData)))
+						Ω(u.length).Should(BeEquivalentTo(len(tData)))
+						Ω(u.complete).Should(BeTrue())
+						Ω(u.limits).Should(BeNil())
+					},
+					Entry("not a dictionary of integers", tBadLimit),
+					Entry("negative value", "max-size=-1"),
+					Entry("min greater than max", "min-size=10, max-size=5"),
 				)
 				It("should return (nil, error) on connection loss", func() {
 					script.set(true)
