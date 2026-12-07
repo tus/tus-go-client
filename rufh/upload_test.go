@@ -510,13 +510,13 @@ var _ = Describe("Upload", func() {
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 					Ω(calls).Should(Equal([]int64{13, 17, 10 + int64(len(tData))}))
 				})
-				// Headers in one 104 are processed in random order (map iteration), so the specs below never rely on the order
-				// inside one 104 response: the incorrect header is always sent alone, after the 104 with the valid ones.
 				DescribeTable("should adopt the headers from 104",
-					func(expectLoc string, expectLimits *Limits, interim ...interimResponse) {
+					func(expectLoc string, expectLimits *Limits, expectOffsets []int64, interim ...interimResponse) {
 						script.set(false, interim...)
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, -1)
+						var calls []int64
+						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
 						if expectLoc == "" { // location is not changed by 104
 							expectLoc = srvMock.URL() + "/uploads/1"
 						}
@@ -530,26 +530,30 @@ var _ = Describe("Upload", func() {
 						Ω(u.length).Should(BeEquivalentTo(-1))
 						Ω(u.complete).Should(BeFalse())
 						Ω(u.limits).Should(Equal(expectLimits))
+						Ω(calls).Should(Equal(expectOffsets))
 					},
 					Entry("Upload-Limit",
-						"", new(tLimitOther.limits),
+						"", new(tLimitOther.limits), []int64{21},
 						i104("Upload-Limit", tLimitOther.header)),
 					Entry("absolute Location",
-						"https://storage.example.com/uploads/2", new(tLimitSamples[0].limits),
+						"https://storage.example.com/uploads/2", new(tLimitSamples[0].limits), []int64{21},
 						i104("Location", "https://storage.example.com/uploads/2")),
 					Entry("relative Location",
-						"/uploads/2", new(tLimitSamples[0].limits),
+						"/uploads/2", new(tLimitSamples[0].limits), []int64{21},
 						i104("Location", "/uploads/2")),
+					Entry("Upload-Offset",
+						"", new(tLimitSamples[0].limits), []int64{15, 21},
+						i104("Upload-Offset", "15")),
 					Entry("all headers in one response",
-						"/uploads/2", new(tLimitOther.limits),
+						"/uploads/2", new(tLimitOther.limits), []int64{15, 21},
 						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2", "Upload-Offset", "15")),
 					Entry("one header per response",
-						"/uploads/2", new(tLimitOther.limits),
+						"/uploads/2", new(tLimitOther.limits), []int64{15, 21},
 						i104("Upload-Limit", tLimitOther.header), i104("Location", "/uploads/2"), i104("Upload-Offset", "15")),
 					Entry("values replaced by the next responses",
-						"/uploads/2", new(tLimitOther.limits),
-						i104("Upload-Limit", tLimitSamples[2].header, "Location", "https://storage.example.com/uploads/2"),
-						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2")),
+						"/uploads/2", new(tLimitOther.limits), []int64{13, 15, 21},
+						i104("Upload-Limit", tLimitSamples[2].header, "Location", "https://storage.example.com/uploads/2", "Upload-Offset", "13"),
+						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2", "Upload-Offset", "15")),
 				)
 			})
 			Context("other", func() {
@@ -975,28 +979,6 @@ var _ = Describe("Upload", func() {
 					Entry("less than the offset", "9"),
 					Entry("greater than length", "101"),
 				)
-				DescribeTable("should return (confirmed size, protocol error) on incorrect Upload-Offset in the next 104",
-					func(offset string) {
-						script.set(false, i104("Upload-Offset", "15"), i104("Upload-Offset", offset))
-						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
-						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
-
-						n, err := u.Write(tData)
-						Ω(err).Should(MatchError(ErrProtocol))
-						Ω(tErrResponse(err)).Should(BeNil())
-						Ω(n).Should(Equal(5))
-						Ω(u.Offset).Should(BeEquivalentTo(15))
-						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
-						Ω(u.FinalizedLocation()).Should(BeEmpty())
-						Ω(u.length).Should(BeEquivalentTo(100))
-						Ω(u.complete).Should(BeFalse())
-						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-					},
-					Entry("not a number", "abc"),
-					Entry("decreased", "12"),
-					Entry("negative", "-1"),
-					Entry("greater than length", "101"),
-				)
 				It("should return (len(p), protocol error) on 104 and 2xx with Upload-Complete=?1", func() {
 					script.set(false, i104("Upload-Offset", "15"))
 					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
@@ -1028,13 +1010,11 @@ var _ = Describe("Upload", func() {
 					Ω(u.complete).Should(BeFalse())
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 				})
-				// Headers in one 104 are processed in random order (map iteration), so the specs below never rely on the order
-				// inside one 104 response: the incorrect header is always sent alone, after the 104 with the valid ones.
-				DescribeTable("should return (confirmed size, protocol error) on incorrect header in the next 104",
-					func(key, value string) {
+				DescribeTable("should return (confirmed size, protocol error) on incorrect headers in the next 104",
+					func(kv ...string) {
 						script.set(false,
 							i104("Upload-Offset", "15", "Upload-Limit", tLimitOther.header, "Location", "/uploads/2"),
-							i104(key, value),
+							i104(kv...),
 						)
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
@@ -1051,13 +1031,67 @@ var _ = Describe("Upload", func() {
 						Ω(u.limits).Should(Equal(new(tLimitOther.limits)))
 					},
 					Entry("empty Upload-Offset", "Upload-Offset", ""),
+					Entry("Upload-Offset is not a number", "Upload-Offset", "abc"),
+					Entry("decreased Upload-Offset", "Upload-Offset", "12"),
+					Entry("negative Upload-Offset", "Upload-Offset", "-1"),
+					Entry("Upload-Offset greater than length", "Upload-Offset", "101"),
 					Entry("empty Upload-Limit", "Upload-Limit", ""),
 					Entry("Upload-Limit is not a dictionary of integers", "Upload-Limit", tBadLimit),
 					Entry("Upload-Limit with min-size > max-size", "Upload-Limit", "min-size=10, max-size=5"),
 					Entry("Upload-Limit with negative value", "Upload-Limit", "max-size=-1"),
 					Entry("empty Location", "Location", ""),
 					Entry("Location is not a URL", "Location", "http://[::1/x"),
+					Entry("all headers incorrect", "Upload-Offset", "abc", "Upload-Limit", tBadLimit, "Location", "http://[::1/x"),
 				)
+				DescribeTable("should adopt the correct headers and return (confirmed size, protocol error) on correct and incorrect headers in one 104",
+					func(expectOffset int64, expectLoc string, expectLimits *Limits, kv ...string) {
+						script.set(false, i104(kv...))
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+						if expectLoc == "" { // location is not changed by 104
+							expectLoc = srvMock.URL() + "/uploads/1"
+						}
+
+						n, err := u.Write(tData)
+						Ω(err).Should(MatchError(ErrProtocol))
+						Ω(tErrResponse(err)).Should(BeNil()) // not caused by the final response
+						Ω(n).Should(BeEquivalentTo(expectOffset - 10))
+						Ω(u.Offset).Should(BeEquivalentTo(expectOffset))
+						Ω(u.ResumableLocation()).Should(Equal(expectLoc))
+						Ω(u.FinalizedLocation()).Should(BeEmpty())
+						Ω(u.length).Should(BeEquivalentTo(100))
+						Ω(u.complete).Should(BeFalse())
+						Ω(u.limits).Should(Equal(expectLimits))
+					},
+					Entry("incorrect Upload-Offset",
+						int64(10), "/uploads/2", new(tLimitOther.limits),
+						"Upload-Offset", "abc", "Upload-Limit", tLimitOther.header, "Location", "/uploads/2"),
+					Entry("incorrect Upload-Limit",
+						int64(15), "/uploads/2", new(tLimitSamples[0].limits),
+						"Upload-Offset", "15", "Upload-Limit", tBadLimit, "Location", "/uploads/2"),
+					Entry("incorrect Location",
+						int64(15), "", new(tLimitOther.limits),
+						"Upload-Offset", "15", "Upload-Limit", tLimitOther.header, "Location", "http://[::1/x"),
+					Entry("only Upload-Offset is correct",
+						int64(15), "", new(tLimitSamples[0].limits),
+						"Upload-Offset", "15", "Upload-Limit", tBadLimit, "Location", "http://[::1/x"),
+					Entry("duplicated Upload-Offset",
+						int64(10), "/uploads/2", new(tLimitOther.limits),
+						"Upload-Offset", "15", "Upload-Offset", "15", "Upload-Limit", tLimitOther.header, "Location", "/uploads/2"),
+				)
+				It("should report all incorrect headers in one 104", func() {
+					script.set(false, i104("Upload-Offset", "abc", "Upload-Limit", tBadLimit, "Location", "http://[::1/x"))
+					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
+					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+
+					_, err := u.Write(tData)
+					Ω(err).Should(MatchError(ErrProtocol))
+					Ω(err.Error()).Should(And(
+						ContainSubstring(`header "Upload-Offset"`),
+						ContainSubstring(`header "Upload-Limit"`),
+						ContainSubstring(`header "Location"`),
+					))
+				})
 				DescribeTable("should return (0, protocol error) on duplicated header in 104",
 					func(key, value string) {
 						script.set(false, i104(key, value, key, value))
@@ -1527,13 +1561,13 @@ var _ = Describe("Upload", func() {
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 					Ω(calls).Should(Equal([]int64{13, 17, 10 + int64(len(tData))}))
 				})
-				// Headers in one 104 are processed in random order (map iteration), so the specs below never rely on the order
-				// inside one 104 response: the incorrect header is always sent alone, after the 104 with the valid ones.
 				DescribeTable("should adopt the headers from 104",
-					func(expectLoc string, expectLimits *Limits, interim ...interimResponse) {
+					func(expectLoc string, expectLimits *Limits, expectOffsets []int64, interim ...interimResponse) {
 						script.set(false, interim...)
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, -1)
+						var calls []int64
+						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
 						if expectLoc == "" { // location is not changed by 104
 							expectLoc = srvMock.URL() + "/uploads/1"
 						}
@@ -1547,26 +1581,30 @@ var _ = Describe("Upload", func() {
 						Ω(u.length).Should(BeEquivalentTo(-1))
 						Ω(u.complete).Should(BeTrue())
 						Ω(u.limits).Should(Equal(expectLimits))
+						Ω(calls).Should(Equal(expectOffsets))
 					},
 					Entry("Upload-Limit",
-						"", new(tLimitOther.limits),
+						"", new(tLimitOther.limits), []int64{21},
 						i104("Upload-Limit", tLimitOther.header)),
 					Entry("absolute Location",
-						"https://storage.example.com/uploads/2", new(tLimitSamples[0].limits),
+						"https://storage.example.com/uploads/2", new(tLimitSamples[0].limits), []int64{21},
 						i104("Location", "https://storage.example.com/uploads/2")),
 					Entry("relative Location",
-						"/uploads/2", new(tLimitSamples[0].limits),
+						"/uploads/2", new(tLimitSamples[0].limits), []int64{21},
 						i104("Location", "/uploads/2")),
+					Entry("Upload-Offset",
+						"", new(tLimitSamples[0].limits), []int64{15, 21},
+						i104("Upload-Offset", "15")),
 					Entry("all headers in one response",
-						"/uploads/2", new(tLimitOther.limits),
+						"/uploads/2", new(tLimitOther.limits), []int64{15, 21},
 						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2", "Upload-Offset", "15")),
 					Entry("one header per response",
-						"/uploads/2", new(tLimitOther.limits),
+						"/uploads/2", new(tLimitOther.limits), []int64{15, 21},
 						i104("Upload-Limit", tLimitOther.header), i104("Location", "/uploads/2"), i104("Upload-Offset", "15")),
 					Entry("values replaced by the next responses",
-						"/uploads/2", new(tLimitOther.limits),
-						i104("Upload-Limit", tLimitSamples[2].header, "Location", "https://storage.example.com/uploads/2"),
-						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2")),
+						"/uploads/2", new(tLimitOther.limits), []int64{13, 15, 21},
+						i104("Upload-Limit", tLimitSamples[2].header, "Location", "https://storage.example.com/uploads/2", "Upload-Offset", "13"),
+						i104("Upload-Limit", tLimitOther.header, "Location", "/uploads/2", "Upload-Offset", "15")),
 				)
 			})
 			Context("other", func() {
@@ -2014,28 +2052,6 @@ var _ = Describe("Upload", func() {
 					Entry("less than the offset", "9"),
 					Entry("greater than length", "101"),
 				)
-				DescribeTable("should return (confirmed size, protocol error) on incorrect Upload-Offset in the next 104",
-					func(offset string) {
-						script.set(false, i104("Upload-Offset", "15"), i104("Upload-Offset", offset))
-						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
-						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
-
-						n, err := u.Finalize(tData)
-						Ω(err).Should(MatchError(ErrProtocol))
-						Ω(tErrResponse(err)).Should(BeNil())
-						Ω(n).Should(Equal(5))
-						Ω(u.Offset).Should(BeEquivalentTo(15))
-						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
-						Ω(u.FinalizedLocation()).Should(BeEmpty())
-						Ω(u.length).Should(BeEquivalentTo(100))
-						Ω(u.complete).Should(BeFalse())
-						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-					},
-					Entry("not a number", "abc"),
-					Entry("decreased", "12"),
-					Entry("negative", "-1"),
-					Entry("greater than length", "101"),
-				)
 				DescribeTable("should return (len(p), protocol error) and complete the upload on 104 and 2xx without Upload-Complete=?1",
 					func(uploadComplete string) {
 						script.set(false, i104("Upload-Offset", "15"))
@@ -2071,13 +2087,11 @@ var _ = Describe("Upload", func() {
 					Ω(u.complete).Should(BeFalse())
 					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 				})
-				// Headers in one 104 are processed in random order (map iteration), so the specs below never rely on the order
-				// inside one 104 response: the incorrect header is always sent alone, after the 104 with the valid ones.
-				DescribeTable("should return (confirmed size, protocol error) on incorrect header in the next 104",
-					func(key, value string) {
+				DescribeTable("should return (confirmed size, protocol error) on incorrect headers in the next 104",
+					func(kv ...string) {
 						script.set(false,
 							i104("Upload-Offset", "15", "Upload-Limit", tLimitOther.header, "Location", "/uploads/2"),
-							i104(key, value),
+							i104(kv...),
 						)
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
@@ -2094,13 +2108,67 @@ var _ = Describe("Upload", func() {
 						Ω(u.limits).Should(Equal(new(tLimitOther.limits)))
 					},
 					Entry("empty Upload-Offset", "Upload-Offset", ""),
+					Entry("Upload-Offset is not a number", "Upload-Offset", "abc"),
+					Entry("decreased Upload-Offset", "Upload-Offset", "12"),
+					Entry("negative Upload-Offset", "Upload-Offset", "-1"),
+					Entry("Upload-Offset greater than length", "Upload-Offset", "101"),
 					Entry("empty Upload-Limit", "Upload-Limit", ""),
 					Entry("Upload-Limit is not a dictionary of integers", "Upload-Limit", tBadLimit),
 					Entry("Upload-Limit with min-size > max-size", "Upload-Limit", "min-size=10, max-size=5"),
 					Entry("Upload-Limit with negative value", "Upload-Limit", "max-size=-1"),
 					Entry("empty Location", "Location", ""),
 					Entry("Location is not a URL", "Location", "http://[::1/x"),
+					Entry("all headers incorrect", "Upload-Offset", "abc", "Upload-Limit", tBadLimit, "Location", "http://[::1/x"),
 				)
+				DescribeTable("should adopt the correct headers and return (confirmed size, protocol error) on correct and incorrect headers in one 104",
+					func(expectOffset int64, expectLoc string, expectLimits *Limits, kv ...string) {
+						script.set(false, i104(kv...))
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+						if expectLoc == "" { // location is not changed by 104
+							expectLoc = srvMock.URL() + "/uploads/1"
+						}
+
+						n, err := u.Finalize(tData)
+						Ω(err).Should(MatchError(ErrProtocol))
+						Ω(tErrResponse(err)).Should(BeNil()) // not caused by the final response
+						Ω(n).Should(BeEquivalentTo(expectOffset - 10))
+						Ω(u.Offset).Should(BeEquivalentTo(expectOffset))
+						Ω(u.ResumableLocation()).Should(Equal(expectLoc))
+						Ω(u.FinalizedLocation()).Should(BeEmpty())
+						Ω(u.length).Should(BeEquivalentTo(100))
+						Ω(u.complete).Should(BeFalse())
+						Ω(u.limits).Should(Equal(expectLimits))
+					},
+					Entry("incorrect Upload-Offset",
+						int64(10), "/uploads/2", new(tLimitOther.limits),
+						"Upload-Offset", "abc", "Upload-Limit", tLimitOther.header, "Location", "/uploads/2"),
+					Entry("incorrect Upload-Limit",
+						int64(15), "/uploads/2", new(tLimitSamples[0].limits),
+						"Upload-Offset", "15", "Upload-Limit", tBadLimit, "Location", "/uploads/2"),
+					Entry("incorrect Location",
+						int64(15), "", new(tLimitOther.limits),
+						"Upload-Offset", "15", "Upload-Limit", tLimitOther.header, "Location", "http://[::1/x"),
+					Entry("only Upload-Offset is correct",
+						int64(15), "", new(tLimitSamples[0].limits),
+						"Upload-Offset", "15", "Upload-Limit", tBadLimit, "Location", "http://[::1/x"),
+					Entry("duplicated Upload-Offset",
+						int64(10), "/uploads/2", new(tLimitOther.limits),
+						"Upload-Offset", "15", "Upload-Offset", "15", "Upload-Limit", tLimitOther.header, "Location", "/uploads/2"),
+				)
+				It("should report all incorrect headers in one 104", func() {
+					script.set(false, i104("Upload-Offset", "abc", "Upload-Limit", tBadLimit, "Location", "http://[::1/x"))
+					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
+					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+
+					_, err := u.Finalize(tData)
+					Ω(err).Should(MatchError(ErrProtocol))
+					Ω(err.Error()).Should(And(
+						ContainSubstring(`header "Upload-Offset"`),
+						ContainSubstring(`header "Upload-Limit"`),
+						ContainSubstring(`header "Location"`),
+					))
+				})
 				DescribeTable("should return (0, protocol error) on duplicated header in 104",
 					func(key, value string) {
 						script.set(false, i104(key, value, key, value))

@@ -103,9 +103,9 @@ func (e Error) StatusCode() int {
 	return 0
 }
 
-// UploadFinalized reports whether the server forcibly marked the upload as completed (finalized) because of this error,
-// which can happen when the server cannot process the request data (e.g. due to a content decoding failure) or
-// for internal reasons. If true, the upload accepts no further data and must not be retried or resumed.
+// UploadFinalized reports whether the server forcibly marked the upload as completed (finalized) because of this error
+// (e.g. due to a content decoding failure). If true, the error is permanent, the upload accepts no further data and
+// must not be retried or resumed.
 //
 // UploadFinalized returns false if e carries no response.
 func (e Error) UploadFinalized() bool {

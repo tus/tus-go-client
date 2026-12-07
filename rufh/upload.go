@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"slices"
 	"strconv"
 )
 
@@ -481,18 +480,24 @@ func (u *Upload) on1xxResponse(code int, header textproto.MIMEHeader) error {
 		return nil
 	}
 
-	for k, v := range header {
-		if !slices.Contains(interimResponseHeaderWhitelist, k) {
+	var errs []error
+	for _, k := range interimResponseHeaderWhitelist {
+		v, ok := header[k]
+		if !ok {
 			continue
 		}
 		if len(v) != 1 {
-			return newError(ErrProtocol, nil, fmt.Errorf("interim response code=%d: header %q: %d values instead of 1", code, k, len(v)))
+			errs = append(errs, fmt.Errorf("interim response code=%d: header %q: %d values instead of 1", code, k, len(v)))
+			continue
 		}
 		if err := u.processResponseHeader(k, v[0]); err != nil {
-			return newError(ErrProtocol, nil, fmt.Errorf("interim response code=%d: header %q: %w", code, k, err))
+			errs = append(errs, fmt.Errorf("interim response code=%d: header %q: %w", code, k, err))
 		}
 	}
 
+	if err := errors.Join(errs...); err != nil {
+		return newError(ErrProtocol, nil, err)
+	}
 	return nil
 }
 
