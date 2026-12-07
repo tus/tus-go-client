@@ -82,7 +82,7 @@ func NewUpload(location string, client Client) (*Upload, error) {
 // # Progress reporting
 //
 // While processing a request, the server may report progress through [interim (1xx) responses] before sending the
-// final response. OnOffsetChange is called on each such update including the offset reported in the final response.
+// final response. OnProgress is called on each such update including the offset reported in the final response.
 //
 // # Locations
 //
@@ -106,12 +106,12 @@ type Upload struct {
 	// attempt will end up with ErrOffsetsNotSynced error.
 	Offset int64
 
-	// OnOffsetChange is called when Offset is automatically updated from the server response during the data transfer.
-	// It is called on offset updates received from the interim responses (if any) and on the final response.
-	// The offset argument is never decreased between calls, it also can be equal in several consecutive calls.
+	// OnProgress is called on offset updates received from the interim responses (if any) during the transfer,
+	// and on the final response from the server. The offset argument is never decreased between calls, it also can
+	// be equal in several consecutive calls.
 	//
 	// This callback should exit quickly to avoid blocking the HTTP connection.
-	OnOffsetChange func(offset int64)
+	OnProgress func(offset int64)
 
 	limits            *Limits
 	resumableLocation *url.URL
@@ -262,7 +262,7 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 // and completion status of u. It returns the new Offset.
 //
 // Use Sync to synchronize a bare Upload created by [NewUpload] before the first transfer, or to resynchronize
-// Offset after a failed [Upload.Write] or [Upload.Finalize]. OnOffsetChange is not called.
+// Offset after a failed [Upload.Write] or [Upload.Finalize]. OnProgress is not called.
 //
 // If the upload does not exist on the server, Sync returns [ErrUploadDoesNotExist].
 // On error, u is left unchanged.
@@ -466,8 +466,8 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 
 	// Assume all data was accepted if the server did not return an error, regardless of the Upload-Offset header presence
 	offset := oldOffset + int64(len(p))
-	if u.OnOffsetChange != nil {
-		u.OnOffsetChange(offset)
+	if u.OnProgress != nil {
+		u.OnProgress(offset)
 	}
 	u.Offset = offset
 	advance = int(u.Offset - oldOffset)
@@ -521,8 +521,8 @@ func (u *Upload) processResponseHeader(key, value string) error {
 			return fmt.Errorf("advanced too far: offset=%d, newOffset=%d, length=%d", u.Offset, offset, u.length)
 		}
 
-		if u.OnOffsetChange != nil {
-			u.OnOffsetChange(offset)
+		if u.OnProgress != nil {
+			u.OnProgress(offset)
 		}
 		u.Offset = offset
 	case "Upload-Limit":

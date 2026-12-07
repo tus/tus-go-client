@@ -23,7 +23,7 @@
 //
 // Upload tracks the transfer offset locally and must be synchronized with the server before resuming an existing
 // upload, using [Upload.Sync] or [Client.GetUpload]. Progress reported by the server during a request is
-// applied as it arrives and exposed through [Upload.OnOffsetChange]. When the server limits are known, data is
+// applied as it arrives and exposed through [Upload.OnProgress]. When the server limits are known, data is
 // validated against them before it is sent.
 //
 // Errors are returned as [Error] values, which can be matched against the package sentinels with [errors.Is] and

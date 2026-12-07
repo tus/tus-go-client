@@ -82,7 +82,7 @@ var _ = Describe("Upload", func() {
 				Ω(u.complete).Should(BeFalse())
 				Ω(u.limits).Should(BeNil())
 				Ω(u.lengthSent).Should(BeFalse())
-				Ω(u.OnOffsetChange).Should(BeNil())
+				Ω(u.OnProgress).Should(BeNil())
 			})
 			DescribeTable("should return (bare upload, nil) for the given relative location and client",
 				func(loc string) {
@@ -96,7 +96,7 @@ var _ = Describe("Upload", func() {
 					Ω(u.complete).Should(BeFalse())
 					Ω(u.limits).Should(BeNil())
 					Ω(u.lengthSent).Should(BeFalse())
-					Ω(u.OnOffsetChange).Should(BeNil())
+					Ω(u.OnProgress).Should(BeNil())
 				},
 				Entry(`location "/uploads/1"`, "/uploads/1"),
 				Entry(`location "uploads/1"`, "uploads/1"),
@@ -348,7 +348,7 @@ var _ = Describe("Upload", func() {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", offset, length)
 						var calls []int64
-						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+						u.OnProgress = func(offset int64) { calls = append(calls, offset) }
 
 						n, err := u.Write(tData)
 						Ω(err).ShouldNot(HaveOccurred())
@@ -359,7 +359,7 @@ var _ = Describe("Upload", func() {
 						Ω(u.length).Should(BeEquivalentTo(length))
 						Ω(u.complete).Should(BeFalse())
 						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-						// OnOffsetChange is called on each 104 with Upload-Offset, and then on the final response
+						// OnProgress is called on each 104 with Upload-Offset, and then on the final response
 						var expectCalls []int64
 						for _, d := range deltas {
 							if d != -1 {
@@ -454,15 +454,15 @@ var _ = Describe("Upload", func() {
 					Entry("Upload-Length in 104, duplicated", i104("Upload-Length", "100", "Upload-Length", "100")),
 					Entry("Upload-Length in 104, along with Upload-Offset", i104("Upload-Length", "12", "Upload-Offset", "15")),
 				)
-				// OnOffsetChange is called on each 104 carrying Upload-Offset, and then on the final 2xx response.
+				// OnProgress is called on each 104 carrying Upload-Offset, and then on the final 2xx response.
 				// 104 without Upload-Offset must not trigger it.
-				DescribeTable("should call OnOffsetChange with the new offset",
+				DescribeTable("should call OnProgress with the new offset",
 					func(expectCalls []int64, interim ...interimResponse) {
 						script.set(false, interim...)
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
 						var calls []int64
-						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+						u.OnProgress = func(offset int64) { calls = append(calls, offset) }
 
 						_, err := u.Write(tData)
 						Ω(err).ShouldNot(HaveOccurred())
@@ -497,7 +497,7 @@ var _ = Describe("Upload", func() {
 					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
 					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
 					var calls []int64
-					u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+					u.OnProgress = func(offset int64) { calls = append(calls, offset) }
 
 					n, err := u.Write(tData)
 					Ω(err).ShouldNot(HaveOccurred())
@@ -516,7 +516,7 @@ var _ = Describe("Upload", func() {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, -1)
 						var calls []int64
-						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+						u.OnProgress = func(offset int64) { calls = append(calls, offset) }
 						if expectLoc == "" { // location is not changed by 104
 							expectLoc = srvMock.URL() + "/uploads/1"
 						}
@@ -1419,7 +1419,7 @@ var _ = Describe("Upload", func() {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", offset, length)
 						var calls []int64
-						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+						u.OnProgress = func(offset int64) { calls = append(calls, offset) }
 
 						n, err := u.Finalize(tData)
 						Ω(err).ShouldNot(HaveOccurred())
@@ -1430,7 +1430,7 @@ var _ = Describe("Upload", func() {
 						Ω(u.length).Should(BeEquivalentTo(length))
 						Ω(u.complete).Should(BeTrue())
 						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-						// OnOffsetChange is called on each 104 with Upload-Offset, and then on the final response
+						// OnProgress is called on each 104 with Upload-Offset, and then on the final response
 						var expectCalls []int64
 						for _, d := range deltas {
 							if d != -1 {
@@ -1505,15 +1505,15 @@ var _ = Describe("Upload", func() {
 					Entry("Upload-Length in 104, duplicated", i104("Upload-Length", "100", "Upload-Length", "100")),
 					Entry("Upload-Length in 104, along with Upload-Offset", i104("Upload-Length", "12", "Upload-Offset", "15")),
 				)
-				// OnOffsetChange is called on each 104 carrying Upload-Offset, and then on the final 2xx response.
+				// OnProgress is called on each 104 carrying Upload-Offset, and then on the final 2xx response.
 				// 104 without Upload-Offset must not trigger it.
-				DescribeTable("should call OnOffsetChange with the new offset",
+				DescribeTable("should call OnProgress with the new offset",
 					func(expectCalls []int64, interim ...interimResponse) {
 						script.set(false, interim...)
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
 						var calls []int64
-						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+						u.OnProgress = func(offset int64) { calls = append(calls, offset) }
 
 						_, err := u.Finalize(tData)
 						Ω(err).ShouldNot(HaveOccurred())
@@ -1548,7 +1548,7 @@ var _ = Describe("Upload", func() {
 					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
 					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
 					var calls []int64
-					u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+					u.OnProgress = func(offset int64) { calls = append(calls, offset) }
 
 					n, err := u.Finalize(tData)
 					Ω(err).ShouldNot(HaveOccurred())
@@ -1567,7 +1567,7 @@ var _ = Describe("Upload", func() {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, -1)
 						var calls []int64
-						u.OnOffsetChange = func(offset int64) { calls = append(calls, offset) }
+						u.OnProgress = func(offset int64) { calls = append(calls, offset) }
 						if expectLoc == "" { // location is not changed by 104
 							expectLoc = srvMock.URL() + "/uploads/1"
 						}
@@ -2242,7 +2242,7 @@ var _ = Describe("Upload", func() {
 			u.complete = true
 			u.limits = new(tLimitSamples[1].limits)
 			u.finalizedLocation = "https://cdn.example.com/files/old"
-			u.OnOffsetChange = func(int64) { Fail("OnOffsetChange must not be called") }
+			u.OnProgress = func(int64) { Fail("OnProgress must not be called") }
 			return u
 		}
 
@@ -2610,13 +2610,13 @@ var _ = Describe("Upload", func() {
 				Entry("SeekEnd, length 100, beyond length is clamped", int64(10), int64(100), int64(5), io.SeekEnd, int64(100)),
 				Entry("SeekEnd, length 0, +0", int64(0), int64(0), int64(0), io.SeekEnd, int64(0)),
 			)
-			It("should not call OnOffsetChange and not contact the server", func() {
+			It("should not call OnProgress and not contact the server", func() {
 				testClient.DoRequest = func(*http.Request, func(int, textproto.MIMEHeader) error) (*http.Response, error) {
 					Fail("unexpected request")
 					return nil, nil
 				}
 				u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
-				u.OnOffsetChange = func(int64) { Fail("OnOffsetChange must not be called") }
+				u.OnProgress = func(int64) { Fail("OnProgress must not be called") }
 
 				res, err := u.Seek(20, io.SeekStart)
 				Ω(err).ShouldNot(HaveOccurred())
