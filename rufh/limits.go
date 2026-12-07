@@ -74,6 +74,9 @@ func (l *Limits) UnmarshalText(text []byte) error {
 	if res.MaxAppendSize != nil && res.MinAppendSize > *res.MaxAppendSize {
 		return fmt.Errorf("min-append-size %d is greater than max-append-size %d", res.MinAppendSize, *res.MaxAppendSize)
 	}
+	if res.MaxSize != nil && res.MinAppendSize > *res.MaxSize {
+		return fmt.Errorf("min-append-size %d is greater than max-size %d", res.MinAppendSize, *res.MaxSize)
+	}
 
 	*l = res
 	return nil

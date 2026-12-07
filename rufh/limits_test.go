@@ -111,6 +111,7 @@ var _ = Describe("Limits", func() {
 			Entry("invalid field after valid one", "max-size=1, min-size=x"),
 			Entry("min-size greater than max-size", "min-size=11, max-size=10"),
 			Entry("min-append-size greater than max-append-size", "min-append-size=11, max-append-size=10"),
+			Entry("min-append-size greater than max-size", "min-append-size=11, max-size=10"),
 		)
 
 		DescribeTable("should accept min values not greater than max values",
@@ -127,6 +128,8 @@ var _ = Describe("Limits", func() {
 				rufh.Limits{MinSize: 10}),
 			Entry("min-append-size without max-append-size", "min-append-size=10",
 				rufh.Limits{MinAppendSize: 10}),
+			Entry("min-append-size equal to max-size", "min-append-size=10, max-size=10",
+				rufh.Limits{MinAppendSize: 10, MaxSize: ptr(10)}),
 		)
 	})
 })
