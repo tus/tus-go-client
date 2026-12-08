@@ -60,7 +60,8 @@ func NewClient(endpoint *url.URL) (*Client, error) {
 		panic("endpoint is nil")
 	}
 	return &Client{
-		endpoint: endpoint,
+		ExtraHeaders: make(http.Header),
+		endpoint:     endpoint,
 	}, nil
 }
 
