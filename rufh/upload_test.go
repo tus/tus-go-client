@@ -143,6 +143,7 @@ var _ = Describe("Upload", func() {
 						Ω(err).ShouldNot(HaveOccurred())
 						Ω(n).Should(Equal(len(data)))
 						Ω(script.receivedBodies()).Should(Equal([][]byte{append([]byte{}, data...)}))
+						Ω(u.lengthSent).Should(Equal(length >= 0))
 					},
 					Entry("len(p)=0, offset 0, length -1", nil, int64(0), int64(-1)),
 					Entry("len(p)=0, offset 0, length 0", nil, int64(0), int64(0)),
@@ -175,6 +176,7 @@ var _ = Describe("Upload", func() {
 						Ω(err).ShouldNot(HaveOccurred())
 						Ω(n).Should(Equal(len(data)))
 						Ω(script.receivedBodies()).Should(Equal([][]byte{append([]byte{}, data...)}))
+						Ω(u.lengthSent).Should(Equal(length >= 0))
 					},
 					Entry("len(p)=0, offset 0, length -1", nil, int64(0), int64(-1)),
 					Entry("len(p)=0, offset 0, length 0", nil, int64(0), int64(0)),
@@ -215,6 +217,24 @@ var _ = Describe("Upload", func() {
 					Entry("len(p)=11, offset 10, min-append-size=5", tData, int64(10), tAppendLimits(5, nil)),
 					Entry("len(p)=11, offset 10, max-append-size=20", tData, int64(10), tAppendLimits(0, new(int64(20)))),
 					Entry("len(p)=11, offset 10, min-append-size=5, max-append-size=20", tData, int64(10), tAppendLimits(5, new(int64(20)))),
+				)
+				DescribeTable("should not send Upload-Length if it has been already sent",
+					func(data []byte) {
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1", "Content-Encoding", "Upload-Length").
+							Header("Upload-Offset", expect.ToEqual("10")).
+							Header("Upload-Complete", expect.ToEqual("?0")).
+							Reply(tReply(http.StatusOK)))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+						u.lengthSent = true
+
+						n, err := u.Write(data)
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(n).Should(Equal(len(data)))
+						Ω(u.length).Should(BeEquivalentTo(100))
+						Ω(u.lengthSent).Should(BeTrue())
+					},
+					Entry("len(p)=0", nil),
+					Entry("len(p)=11", tData),
 				)
 				DescribeTable("should append ExtraHeaders",
 					func(data []byte) {
@@ -1182,6 +1202,7 @@ var _ = Describe("Upload", func() {
 						Ω(err).ShouldNot(HaveOccurred())
 						Ω(n).Should(Equal(len(data)))
 						Ω(script.receivedBodies()).Should(Equal([][]byte{append([]byte{}, data...)}))
+						Ω(u.lengthSent).Should(Equal(length >= 0))
 					},
 					Entry("len(p)=0, offset 0, length -1", nil, int64(0), int64(-1)),
 					Entry("len(p)=0, offset 0, length 0", nil, int64(0), int64(0)),
@@ -1215,6 +1236,7 @@ var _ = Describe("Upload", func() {
 						Ω(err).ShouldNot(HaveOccurred())
 						Ω(n).Should(Equal(len(data)))
 						Ω(script.receivedBodies()).Should(Equal([][]byte{append([]byte{}, data...)}))
+						Ω(u.lengthSent).Should(Equal(length >= 0))
 					},
 					Entry("len(p)=0, offset 0, length -1", nil, int64(0), int64(-1)),
 					Entry("len(p)=0, offset 0, length 0", nil, int64(0), int64(0)),
@@ -1277,6 +1299,24 @@ var _ = Describe("Upload", func() {
 					},
 					Entry("len(p)=0, min-append-size=20", nil),
 					Entry("len(p)=11, min-append-size=20", tData),
+				)
+				DescribeTable("should not send Upload-Length if it has been already sent",
+					func(data []byte) {
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1", "Content-Encoding", "Upload-Length").
+							Header("Upload-Offset", expect.ToEqual("10")).
+							Header("Upload-Complete", expect.ToEqual("?1")).
+							Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+						u.lengthSent = true
+
+						n, err := u.Finalize(data)
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(n).Should(Equal(len(data)))
+						Ω(u.length).Should(BeEquivalentTo(100))
+						Ω(u.lengthSent).Should(BeTrue())
+					},
+					Entry("len(p)=0", nil),
+					Entry("len(p)=11", tData),
 				)
 				DescribeTable("should append ExtraHeaders",
 					func(data []byte) {
@@ -2736,18 +2776,116 @@ var _ = Describe("Upload", func() {
 				Ω(u.SetLength(100)).Should(Succeed())
 				Ω(u.length).Should(BeEquivalentTo(100))
 			})
-			It("should send the length in the next request", func() {
-				srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
-					Header("Upload-Length", expect.ToEqual("100")).
-					Reply(tReply(http.StatusOK)))
+			It("should send the length only in the next request, even without data, and not in the subsequent ones", func() {
+				srvMock.AddMocks(
+					tRequest(http.MethodPatch, "/uploads/1").
+						Header("Upload-Offset", expect.ToEqual("0")).
+						Header("Content-Length", expect.ToEqual("0")).
+						Header("Upload-Length", expect.ToEqual("100")).
+						Repeat(1).
+						Reply(tReply(http.StatusOK)),
+					tRequest(http.MethodPatch, "/uploads/1", "Upload-Length").
+						Header("Upload-Offset", expect.ToEqual("0")).
+						Header("Upload-Complete", expect.ToEqual("?0")).
+						Repeat(1).
+						Reply(tReply(http.StatusOK)),
+					tRequest(http.MethodPatch, "/uploads/1", "Upload-Length").
+						Header("Upload-Offset", expect.ToEqual(fmt.Sprint(len(tData)))).
+						Header("Upload-Complete", expect.ToEqual("?1")).
+						Repeat(1).
+						Reply(tReply(http.StatusOK, "Upload-Complete", "?1")),
+				)
 				u := newTestUpload(srvMock.URL()+"/uploads/1", 0, -1)
 
 				Ω(u.SetLength(100)).Should(Succeed())
 				_, err := u.Write(nil)
 				Ω(err).ShouldNot(HaveOccurred())
+				Ω(u.lengthSent).Should(BeTrue())
+				_, err = u.Write(tData)
+				Ω(err).ShouldNot(HaveOccurred())
+				_, err = u.Finalize(nil)
+				Ω(err).ShouldNot(HaveOccurred())
+				Ω(u.length).Should(BeEquivalentTo(100))
 			})
 		})
 		Context("error path", func() {
+			DescribeTable("should resend the length if the previous request has failed",
+				func(code int, kv ...string) {
+					srvMock.AddMocks(
+						tRequest(http.MethodPatch, "/uploads/1").
+							Header("Upload-Offset", expect.ToEqual("0")).
+							Header("Content-Length", expect.ToEqual("0")).
+							Header("Upload-Length", expect.ToEqual("100")).
+							Repeat(1).
+							Reply(tReply(code, kv...)),
+						tRequest(http.MethodPatch, "/uploads/1").
+							Header("Upload-Offset", expect.ToEqual("0")).
+							Header("Content-Length", expect.ToEqual(fmt.Sprint(len(tData)))).
+							Header("Upload-Length", expect.ToEqual("100")).
+							Repeat(1).
+							Reply(tReply(http.StatusOK)),
+						tRequest(http.MethodPatch, "/uploads/1", "Upload-Length").
+							Header("Upload-Offset", expect.ToEqual(fmt.Sprint(len(tData)))).
+							Repeat(1).
+							Reply(tReply(http.StatusOK)),
+					)
+					u := newTestUpload(srvMock.URL()+"/uploads/1", 0, -1)
+
+					Ω(u.SetLength(100)).Should(Succeed())
+					_, err := u.Write(nil)
+					Ω(err).Should(HaveOccurred())
+					Ω(u.lengthSent).Should(BeFalse())
+					_, err = u.Write(tData)
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(u.lengthSent).Should(BeTrue())
+					_, err = u.Write(nil)
+					Ω(err).ShouldNot(HaveOccurred())
+				},
+				Entry("404", http.StatusNotFound),
+				Entry("409", http.StatusConflict, "Upload-Offset", "0"),
+				Entry("413", http.StatusRequestEntityTooLarge),
+				Entry("500", http.StatusInternalServerError),
+				Entry("308", http.StatusPermanentRedirect),
+			)
+			It("should resend the length if the previous request has lost the connection", func() {
+				script.set(true)
+				u := newTestUpload(srvMock.URL()+"/uploads/1", 0, -1)
+
+				Ω(u.SetLength(100)).Should(Succeed())
+				_, err := u.Write(nil)
+				Ω(err).Should(HaveOccurred())
+				Ω(u.lengthSent).Should(BeFalse())
+
+				script.set(false)
+				srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
+					Header("Upload-Length", expect.ToEqual("100")).
+					Reply(tReply(http.StatusOK)))
+				_, err = u.Write(nil)
+				Ω(err).ShouldNot(HaveOccurred())
+				Ω(u.lengthSent).Should(BeTrue())
+			})
+			It("should allow changing the length after a failed request", func() {
+				srvMock.AddMocks(
+					tRequest(http.MethodPatch, "/uploads/1").
+						Header("Upload-Length", expect.ToEqual("100")).
+						Repeat(1).
+						Reply(tReply(http.StatusInternalServerError)),
+					tRequest(http.MethodPatch, "/uploads/1").
+						Header("Upload-Length", expect.ToEqual("200")).
+						Repeat(1).
+						Reply(tReply(http.StatusOK)),
+				)
+				u := newTestUpload(srvMock.URL()+"/uploads/1", 0, -1)
+
+				Ω(u.SetLength(100)).Should(Succeed())
+				_, err := u.Write(nil)
+				Ω(err).Should(HaveOccurred())
+				Ω(u.SetLength(200)).Should(Succeed())
+				_, err = u.Write(nil)
+				Ω(err).ShouldNot(HaveOccurred())
+				Ω(u.SetLength(300)).Should(MatchError(ContainSubstring("already sent")))
+				Ω(u.length).Should(BeEquivalentTo(200))
+			})
 			DescribeTable("should return error and keep the length if the length is invalid",
 				func(length int64) {
 					u := Upload{length: 100}

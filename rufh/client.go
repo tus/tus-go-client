@@ -476,9 +476,10 @@ func (c Client) createUpload(length int64, data []byte, contentType, contentEnco
 }
 
 func (c Client) sendData(data []byte, length int64, req *http.Request, upload *Upload) (*http.Response, error) {
-	if length >= 0 {
+	// Send the length only if it was not confirmed by the server in any 2xx response before.
+	sendLength := length >= 0 && !upload.lengthSent
+	if sendLength {
 		req.Header.Set("Upload-Length", fmt.Sprintf("%d", length))
-		upload.lengthSent = true
 	}
 	req.ContentLength = int64(len(data))
 	if len(data) > 0 {
@@ -493,6 +494,10 @@ func (c Client) sendData(data []byte, length int64, req *http.Request, upload *U
 	resp, err := c.rufhRequest(req, upload.on1xxResponse)
 	if err != nil {
 		return nil, fmt.Errorf("request: %w", err)
+	}
+	// Once got a 2xx response, freeze the length
+	if sendLength && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		upload.lengthSent = true
 	}
 
 	return resp, nil

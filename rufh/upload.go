@@ -72,8 +72,8 @@ func NewUpload(location string, client Client) (*Upload, error) {
 // # Upload length
 //
 // The length is unknown (-1) by default, which suits streamed data whose size cannot be determined in advance.
-// It may be declared with [Upload.SetLength] at any point before finalization and is sent with the next request,
-// even one without data. Once sent, length cannot be changed.
+// It may be declared with [Upload.SetLength] at any point of transfer and is sent with the next request,
+// even one without data (and will be resent on error). Once sent, length cannot be changed.
 //
 // When length of upload is unknown, server reserves the reasonable amount of space for the incoming data until
 // the upload will be finalized or the length will be set. Declaring the length is optional: if the upload is
@@ -330,8 +330,8 @@ func (u Upload) Length() int64 {
 // SetLength sets the total length of the unfinalized upload in bytes.
 //
 // SetLength just assigns the value locally, without contacting the server. Length will be actually sent only in the
-// next data transfer request. Once the length has been sent to the server, it is fixed and cannot be changed.
-// Length -1 is never sent.
+// next data transfer request. Once the length has been sent to the server and accepted with a 2xx response,
+// it won't be sent again and cannot be changed. Length -1 is never sent.
 //
 // To send the length to the server right away without making other changes, call [Upload.Write] without the data:
 //
