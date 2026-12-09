@@ -118,20 +118,16 @@ func (e Error) UploadFinalized() bool {
 // UploadOffset returns the upload offset reported in the Upload-Offset header of the error response.
 // It returns -1 if e carries no response or if the header is absent or not a valid non-negative integer.
 //
-// The protocol requires the server to include its current offset in a 409 Conflict response. After
-// [ErrOffsetsNotSynced], UploadOffset therefore allows the client to resynchronize Upload.Offset directly from
-// the error, avoiding the additional round trip performed by [Upload.Sync].
+// It's guaranteed, that UploadOffset always returns a non-negative value on [ErrOffsetsNotSynced], where it allows
+// the client to resynchronize Upload.Offset directly from the error, avoiding the additional round trip performed
+// by [Upload.Sync].
 //
 // Example:
 //
 //	_, err := upload.Write(data) // Write or Finalize
 //	var re rufh.Error
 //	if errors.Is(err, rufh.ErrOffsetsNotSynced) && errors.As(err, &re) {
-//		if v := re.UploadOffset(); v >= 0 {
-//			upload.Offset = v
-//		} else {
-//			log.Fatal("server did not return the offset in the response")
-//		}
+//		upload.Offset = re.UploadOffset()
 //	}
 func (e Error) UploadOffset() int64 {
 	if e.resp == nil {

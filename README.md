@@ -60,12 +60,12 @@ file to it.
 package main
 
 import (
+	"errors"
 	"io"
 	"log"
 	"net/url"
 	"os"
 	"time"
-	"errors"
 
 	"github.com/bdragon300/tusgo/v2"
 )
@@ -104,7 +104,8 @@ func main() {
 	w := tusgo.NewChunkedWriter(s, 2*1024*1024)
 	var r int64
 	for {
-		_, err := io.Copy(w, f)
+		n, err := io.Copy(w, f)
+		r += n
 		switch {
 		case tusgo.IsErrorRetryable(err):
 			if errors.Is(err, tusgo.ErrOffsetsNotSynced) {
@@ -168,10 +169,12 @@ and completes the upload.
 package main
 
 import (
+	"errors"
 	"io"
 	"log"
 	"net/url"
 	"os"
+	"time"
 
 	"github.com/bdragon300/tusgo/v2"
 	"github.com/bdragon300/tusgo/v2/rufh"
@@ -196,19 +199,35 @@ func main() {
 	}
 
 	// Create an upload of the file size without sending any data yet
-	u, err := cl.InitiateUpload(fi.Size(), nil, "", "")
+	u, err := cl.InitiateUpload(fi.Size(), nil, "text/plain", "")
 	if err != nil {
 		log.Fatalf("Failed to create upload: %s", err)
 	}
 
 	// Transfer the file in chunks of 2 MiB, one request per chunk
 	w := tusgo.NewChunkedWriter(u, 2*1024*1024)
-	if _, err = io.Copy(w, f); err != nil {
-		log.Fatalf("Written %d bytes, error: %s", u.Offset, err)
+	for {
+		_, err := io.Copy(w, f)
+		switch {
+		case tusgo.IsErrorRetryable(err):
+			var re rufh.Error
+			if errors.Is(err, rufh.ErrOffsetsNotSynced) && errors.As(err, &re) {
+				advance := re.UploadOffset() - u.Offset
+				u.Offset = re.UploadOffset()
+				if !w.Advance(advance) {
+					if _, err := f.Seek(u.Offset, io.SeekStart); err != nil {
+						log.Fatalf("Failed to seek file: %s", err)
+					}
+				}
+			} else {
+				time.Sleep(time.Second)
+			}
+		case err != nil:
+			log.Fatalf("Written %d bytes, permanent error: %s", u.Offset, err)
+		}
+		break
 	}
-
-	// Mark the upload as complete
-	if _, err = u.Finalize(nil); err != nil {
+	if _, err = u.Finalize(nil); err == nil {
 		log.Fatalf("Failed to finalize upload: %s", err)
 	}
 	log.Printf("Written %d bytes, location: %s\n", u.Offset, u.Location())
