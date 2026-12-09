@@ -3,7 +3,7 @@
 [![Codecov](https://img.shields.io/codecov/c/gh/tus/tus-go-client/master)](https://app.codecov.io/gh/tus/tus-go-client/tree/master)
 ![GitHub Workflow Status (with branch)](https://img.shields.io/github/actions/workflow/status/bdragon300/tusgo/ci.yml?branch=master)
 [![Go reference](https://pkg.go.dev/badge/github.com/bdragon300/tusgo/v2)](https://pkg.go.dev/github.com/bdragon300/tusgo/v2)
-![GitHub go.mod Go version (subdirectory of monorepo)](https://img.shields.io/github/go-mod/go-version/bdragon300/tusgo/v2)
+![GitHub go.mod Go version (subdirectory of monorepo)](https://img.shields.io/github/go-mod/go-version/bdragon300/tusgo)
 
 > **tus** is a protocol based on HTTP for *resumable file uploads*. Resumable
 > means that an upload can be interrupted at any moment and can be resumed without
@@ -15,9 +15,20 @@
 coverage of the [tus 1.0.0 specification](https://tus.io/protocols/resumable-upload), including the core protocol and
 all officially defined extensions.
 
+**tus-go-client** also fully supports the experimental [Resumable Uploads for HTTP Draft-16](https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-16.html)
+(RUFH) or *TUS v2* protocol. See [RUFH](#rufh) below.
+
 The API reference is available on [pkg.go.dev](https://pkg.go.dev/github.com/bdragon300/tusgo/v2).
 
-## Features
+## Installation
+
+```shell
+go get github.com/bdragon300/tusgo/v2
+```
+
+## TUS v1
+
+### Features
 
 - **Resumable chunked uploads that work with stdlib.** `ChunkedWriter` implements `io.Writer` and `io.ReaderFrom`
   and sends the data in chunks, one request per chunk. After a failure, the transfer may be resumed where it stopped.
@@ -26,7 +37,7 @@ The API reference is available on [pkg.go.dev](https://pkg.go.dev/github.com/bdr
   so you can build your own chunking, buffering or retry strategy on top of it.
 - **Complete protocol coverage.** All tus 1.0.0 extensions are supported, see below.
 
-### Supported extensions
+#### Supported extensions
 
 | Extension                  | Description                                                                                                             |
 |----------------------------|-------------------------------------------------------------------------------------------------------------------------|
@@ -40,13 +51,7 @@ The API reference is available on [pkg.go.dev](https://pkg.go.dev/github.com/bdr
 | `concatenation`            | Upload the data in multiple parts in parallel and concatenate them into a single upload.                                |
 | `concatenation-unfinished` | Same as `concatenation`, but asking the server to concatenate parts automatically once they will be finished.           |
 
-## Installation
-
-```shell
-go get github.com/bdragon300/tusgo/v2
-```
-
-## Usage
+### Usage
 
 The following example resumes an upload that already exists on the server and transfers the contents of a local
 file to it.
@@ -97,35 +102,132 @@ func main() {
 
 	// Transfer the file in chunks of 2 MiB, one request per chunk with automatic retry on failure
 	w := tusgo.NewChunkedWriter(s, 2*1024*1024)
-    var r int64
-    for {
-        _, err := io.Copy(w, f)
-        switch {
-        case tusgo.IsErrorRetryable(err):
-            if errors.Is(err, tusgo.ErrOffsetsNotSynced) {
-                if d, err := s.Sync(); err != nil {
-                    log.Fatalf("Failed to sync upload stream: %s", err)
-                } else if !w.Advance(d) {
-                    if _, err := f.Seek(s.Tell(), io.SeekStart); err != nil {
+	var r int64
+	for {
+		_, err := io.Copy(w, f)
+		switch {
+		case tusgo.IsErrorRetryable(err):
+			if errors.Is(err, tusgo.ErrOffsetsNotSynced) {
+				if d, err := s.Sync(); err != nil {
+					log.Fatalf("Failed to sync upload stream: %s", err)
+				} else if !w.Advance(d) {
+					if _, err := f.Seek(s.Tell(), io.SeekStart); err != nil {
 						log.Fatalf("Failed to seek file: %s", err)
-                    }
-                }
-            } else {
+					}
+				}
+			} else {
 				time.Sleep(time.Second)
-            }
+			}
 			continue
-        case err != nil:
+		case err != nil:
 			log.Fatalf("Written %d bytes, permanent error: %s", r, err)
-        }
-        break
-    }
-    log.Printf("Written %d bytes\n", r)
+		}
+		break
+	}
+	log.Printf("Written %d bytes\n", r)
 }
 ```
 
 More examples are available in the [package documentation](https://pkg.go.dev/github.com/bdragon300/tusgo/v2#pkg-examples).
 
-## Migrating from 0.x to 2.x
+## RUFH
+
+**Resumable Uploads for HTTP** (RUFH) is the IETF successor to tus v1. It is still an
+experimental [Internet-Draft](https://datatracker.ietf.org/doc/draft-ietf-httpbis-resumable-upload/), so the
+protocol may change before it becomes a standard. The [`rufh`](https://pkg.go.dev/github.com/bdragon300/tusgo/v2/rufh)
+subpackage fully implements [draft-ietf-httpbis-resumable-upload-16](https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-16.html).
+
+RUFH differs significantly from tus v1 and the two protocols are not compatible: use the `rufh` subpackage for RUFH
+servers and the root package for tus v1 servers. Unlike tus v1, RUFH does not support parallel uploads and
+concatenation.
+
+[Package documentation](https://pkg.go.dev/github.com/bdragon300/tusgo/v2/rufh).
+
+### Features
+
+- **Resumable chunked uploads that work with stdlib.** `rufh.Upload` implements `io.Writer`, so it plugs into the same
+  `tusgo.ChunkedWriter` used for tus v1. After a failure, the transfer may be resumed where it stopped.
+- **Upload management.** `rufh.Client` creates, fetches and cancels uploads on the server.
+- **Single-request uploads.** `SubmitUpload` creates an upload, transfers the data and completes the upload in one
+  request.
+- **Uploads of unknown length.** Create an upload with length `-1` and declare the length later with `SetLength`, or
+  never, and just finalize the upload.
+- **Server limits.** `GetServerLimits` fetches the limits on upload and request sizes, and the data is validated against
+  the upload limits before it is sent.
+- **Progress reporting.** Progress reported by the server in interim (1xx) responses is applied as it arrives and
+  exposed through `Upload.OnProgress`.
+- **Low-level control when you need it.** `Upload.Write` and `Upload.Finalize` send the data in a single request each,
+  so you can build your own chunking, buffering or retry strategy on top of them.
+
+### Usage
+
+The following example creates a new upload on the server, transfers the contents of a local file to it in chunks
+and completes the upload.
+
+```go
+package main
+
+import (
+	"io"
+	"log"
+	"net/url"
+	"os"
+
+	"github.com/bdragon300/tusgo/v2"
+	"github.com/bdragon300/tusgo/v2/rufh"
+)
+
+func main() {
+	endpoint, _ := url.Parse("http://example.com/files")
+	cl, err := rufh.NewClient(endpoint)
+	if err != nil {
+		log.Fatalf("Failed to create client: %s", err)
+	}
+
+	// Open the file to upload
+	f, err := os.Open("/tmp/file.txt")
+	if err != nil {
+		log.Fatalf("Failed to open file: %s", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		log.Fatalf("Failed to stat file: %s", err)
+	}
+
+	// Create an upload of the file size without sending any data yet
+	u, err := cl.InitiateUpload(fi.Size(), nil, "", "")
+	if err != nil {
+		log.Fatalf("Failed to create upload: %s", err)
+	}
+
+	// Transfer the file in chunks of 2 MiB, one request per chunk
+	w := tusgo.NewChunkedWriter(u, 2*1024*1024)
+	if _, err = io.Copy(w, f); err != nil {
+		log.Fatalf("Written %d bytes, error: %s", u.Offset, err)
+	}
+
+	// Mark the upload as complete
+	if _, err = u.Finalize(nil); err != nil {
+		log.Fatalf("Failed to finalize upload: %s", err)
+	}
+	log.Printf("Written %d bytes, location: %s\n", u.Offset, u.Location())
+}
+```
+
+### Using with tusd
+
+[tusd](https://github.com/tus/tusd) supports RUFH only as an experimental feature, which is disabled by default.
+Start tusd with the `-enable-experimental-protocol` flag.
+
+On the client side also set the protocol interop version by including a header `Upload-Draft-Interop-Version` in requests. 
+The latest supported interop version at the moment is `6`:
+
+```go
+client.ExtraHeaders.Set("Upload-Draft-Interop-Version", "6")
+```
+
+## Migrating from tus-go-client 0.x to 2.x
 
 2.x is a new major version with a new module path, so 0.x users keep getting 0.x until they switch explicitly.
 Change the import paths from `github.com/bdragon300/tusgo` to `github.com/bdragon300/tusgo/v2` (and
