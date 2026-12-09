@@ -239,10 +239,8 @@ func (u *Upload) Finalize(p []byte) (n int, err error) {
 	// Upload is complete regardless the Upload-Complete header in the response
 	u.complete = true
 
-	switch resp.Header.Get("Upload-Complete") {
-	case "":
-		return advance, newError(ErrProtocol, resp, errors.New("missed required header: Upload-Complete"))
-	case "?0":
+	// Upload-Complete header is optional in the response, but if present, it must not be ?0
+	if resp.Header.Get("Upload-Complete") == "?0" {
 		return advance, newError(ErrProtocol, resp, errors.New("server unexpectedly did not mark the upload as complete"))
 	}
 

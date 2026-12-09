@@ -1392,6 +1392,21 @@ var _ = Describe("Upload", func() {
 					Entry("offset 10, length 100, Upload-Offset +len(p)", int64(10), int64(100), 11),
 					Entry("offset 10, length 100, Upload-Offset +5", int64(10), int64(100), 5),
 				)
+				It("should return (len(p), nil), advance the offset and complete the upload with finalized location on 2xx without Upload-Complete", func() {
+					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK,
+						"Upload-Offset", "21", "Location", "https://cdn.example.com/files/1")))
+					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+
+					n, err := u.Finalize(tData)
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(n).Should(Equal(len(tData)))
+					Ω(u.Offset).Should(BeEquivalentTo(10 + int64(len(tData))))
+					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+					Ω(u.FinalizedLocation()).Should(Equal("https://cdn.example.com/files/1"))
+					Ω(u.length).Should(BeEquivalentTo(100))
+					Ω(u.complete).Should(BeTrue())
+					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+				})
 				DescribeTable("should keep the finalized location on 2xx without Location",
 					func(finalizedLocation string) {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
@@ -1510,6 +1525,24 @@ var _ = Describe("Upload", func() {
 					Entry("offset 10, length -1, two 104 with the same Upload-Offset", int64(10), int64(-1), 5, 5),
 					Entry("offset 10, length 100, two 104 with the same Upload-Offset", int64(10), int64(100), 5, 5),
 				)
+				It("should return (len(p), nil), advance the offset and complete the upload on 104 and 2xx without Upload-Complete", func() {
+					script.set(false, i104("Upload-Offset", "15"))
+					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK)))
+					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+					var calls []int64
+					u.OnProgress = func(offset int64) { calls = append(calls, offset) }
+
+					n, err := u.Finalize(tData)
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(n).Should(Equal(len(tData)))
+					Ω(u.Offset).Should(BeEquivalentTo(10 + int64(len(tData))))
+					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+					Ω(u.FinalizedLocation()).Should(BeEmpty())
+					Ω(u.length).Should(BeEquivalentTo(100))
+					Ω(u.complete).Should(BeTrue())
+					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+					Ω(calls).Should(Equal([]int64{15, 10 + int64(len(tData))}))
+				})
 				DescribeTable("should not be affected by other headers",
 					func(interim ...interimResponse) {
 						script.set(false, interim...)
@@ -1794,27 +1827,23 @@ var _ = Describe("Upload", func() {
 				)
 			})
 			Context("request+response, no interim responses", func() {
-				DescribeTable("should return (len(p), protocol error) and complete the upload on 2xx without Upload-Complete=?1",
-					func(uploadComplete string) {
-						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
-							Reply(tReply(http.StatusOK, "Upload-Complete", uploadComplete, "Location", "https://cdn.example.com/files/1")))
-						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+				It("should return (len(p), protocol error) and complete the upload on 2xx with Upload-Complete=?0", func() {
+					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
+						Reply(tReply(http.StatusOK, "Upload-Complete", "?0", "Location", "https://cdn.example.com/files/1")))
+					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
 
-						n, err := u.Finalize(tData)
-						Ω(err).Should(MatchError(ErrProtocol))
-						Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusOK), HaveHTTPBody([]byte(tErrBody))))
-						Ω(n).Should(Equal(len(tData)))
-						// Location is not processed
-						Ω(u.Offset).Should(BeEquivalentTo(10 + int64(len(tData))))
-						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
-						Ω(u.FinalizedLocation()).Should(BeEmpty())
-						Ω(u.length).Should(BeEquivalentTo(100))
-						Ω(u.complete).Should(BeTrue())
-						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-					},
-					Entry(`Upload-Complete "?0"`, "?0"),
-					Entry("no Upload-Complete", ""),
-				)
+					n, err := u.Finalize(tData)
+					Ω(err).Should(MatchError(ErrProtocol))
+					Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusOK), HaveHTTPBody([]byte(tErrBody))))
+					Ω(n).Should(Equal(len(tData)))
+					// Location is not processed
+					Ω(u.Offset).Should(BeEquivalentTo(10 + int64(len(tData))))
+					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+					Ω(u.FinalizedLocation()).Should(BeEmpty())
+					Ω(u.length).Should(BeEquivalentTo(100))
+					Ω(u.complete).Should(BeTrue())
+					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+				})
 				DescribeTable("should return (len(p), protocol error) and complete the upload on 2xx with incorrect Location",
 					func(finalizedLocation string) {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
@@ -2092,27 +2121,23 @@ var _ = Describe("Upload", func() {
 					Entry("less than the offset", "9"),
 					Entry("greater than length", "101"),
 				)
-				DescribeTable("should return (len(p), protocol error) and complete the upload on 104 and 2xx without Upload-Complete=?1",
-					func(uploadComplete string) {
-						script.set(false, i104("Upload-Offset", "15"))
-						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
-							Reply(tReply(http.StatusOK, "Upload-Complete", uploadComplete)))
-						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
+				It("should return (len(p), protocol error) and complete the upload on 104 and 2xx with Upload-Complete=?0", func() {
+					script.set(false, i104("Upload-Offset", "15"))
+					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
+						Reply(tReply(http.StatusOK, "Upload-Complete", "?0")))
+					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
 
-						n, err := u.Finalize(tData)
-						Ω(err).Should(MatchError(ErrProtocol))
-						Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusOK), HaveHTTPBody([]byte(tErrBody))))
-						Ω(n).Should(Equal(len(tData)))
-						Ω(u.Offset).Should(BeEquivalentTo(10 + int64(len(tData))))
-						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
-						Ω(u.FinalizedLocation()).Should(BeEmpty())
-						Ω(u.length).Should(BeEquivalentTo(100))
-						Ω(u.complete).Should(BeTrue())
-						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-					},
-					Entry(`Upload-Complete "?0"`, "?0"),
-					Entry("no Upload-Complete", ""),
-				)
+					n, err := u.Finalize(tData)
+					Ω(err).Should(MatchError(ErrProtocol))
+					Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusOK), HaveHTTPBody([]byte(tErrBody))))
+					Ω(n).Should(Equal(len(tData)))
+					Ω(u.Offset).Should(BeEquivalentTo(10 + int64(len(tData))))
+					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+					Ω(u.FinalizedLocation()).Should(BeEmpty())
+					Ω(u.length).Should(BeEquivalentTo(100))
+					Ω(u.complete).Should(BeTrue())
+					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+				})
 				It("should return (confirmed size, error) on connection loss after 104", func() {
 					script.set(true, i104("Upload-Offset", "15"))
 					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
