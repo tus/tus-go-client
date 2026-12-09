@@ -54,8 +54,8 @@ func NewUpload(location string, client Client) (*Upload, error) {
 // [Upload.Write] appends data at Offset. [Upload.Finalize] does the same and additionally marks the upload as
 // complete in the same request, after which the server rejects any further data. Both methods accept empty data:
 // Write(nil) sends an empty request which does nothing, and Finalize(nil) only completes the upload.
-// Note, writing up to the upload length does not complete the upload automatically, to mark the upload as complete
-// calling the Finalize method is required anyway.
+// Note, writing up to the upload length may not complete the upload automatically, and it may still be necessary to
+// call Finalize to mark it as complete.
 //
 // Typical usage:
 //
