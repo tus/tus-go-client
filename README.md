@@ -72,7 +72,7 @@ import (
 )
 
 func main() {
-	baseURL, _ := url.Parse("http://example.com/files")
+	baseURL, _ := url.Parse("http://example.com/files/")
 	cl := tusgo.NewClient(baseURL)
 
 	// Assume that the upload has already been created on the server with a size of 1 MiB
@@ -182,7 +182,7 @@ import (
 )
 
 func main() {
-	endpoint, _ := url.Parse("http://example.com/files")
+	endpoint, _ := url.Parse("http://example.com/files/")
 	cl, err := rufh.NewClient(endpoint)
 	if err != nil {
 		log.Fatalf("Failed to create client: %s", err)

@@ -13,7 +13,7 @@ import (
 )
 
 func Example_resumable() {
-	endpoint, _ := url.Parse("http://example.com/files")
+	endpoint, _ := url.Parse("http://example.com/files/")
 	cl, err := rufh.NewClient(endpoint)
 	if err != nil {
 		log.Fatalf("Failed to create client: %s", err)
@@ -78,7 +78,7 @@ func Example_resumable() {
 }
 
 func Example_createAndUpload() {
-	endpoint, _ := url.Parse("http://example.com/files")
+	endpoint, _ := url.Parse("http://example.com/files/")
 	cl, err := rufh.NewClient(endpoint)
 	if err != nil {
 		log.Fatalf("Failed to create client: %s", err)
