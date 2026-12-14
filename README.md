@@ -11,12 +11,13 @@
 > the user wants to pause, or by accident in case of a network issue or server
 > outage.
 
-**tus-go-client** is a Go client library for the [tus](https://tus.io) resumable upload protocol. It provides complete
-coverage of the [tus 1.0.0 specification](https://tus.io/protocols/resumable-upload), including the core protocol and
-all officially defined extensions.
+**tus-go-client** is a Go client library for the [tus](https://tus.io) resumable uploads protocol. 
+It fully supports the following protocols variants:
 
-**tus-go-client** also fully supports the experimental [Resumable Uploads for HTTP Draft-16](https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-16.html)
-(RUFH) or *TUS v2* protocol. See [RUFH](#rufh) below.
+- [tus 1.0.0 specification](https://tus.io/protocols/resumable-upload),
+  including the core protocol and all officially defined extensions. See [TUS v1](#tus-v1) below.
+- Experimental [Resumable Uploads for HTTP Draft-16](https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-16.html)
+  or *TUS v2*. See [RUFH](#rufh) below.
 
 The API reference is available on [pkg.go.dev](https://pkg.go.dev/github.com/bdragon300/tusgo/v2).
 
@@ -30,8 +31,8 @@ go get github.com/bdragon300/tusgo/v2
 
 ### Features
 
-- **Resumable chunked uploads that work with stdlib.** `ChunkedWriter` implements `io.Writer` and `io.ReaderFrom`
-  and sends the data in chunks, one request per chunk. After a failure, the transfer may be resumed where it stopped.
+- **Resumable chunked uploads that work with stdlib.** `ChunkedWriter` implements `io.Writer` and
+  `io.ReaderFrom` and sends the data in chunks, one request per chunk. After a failure, the transfer may be resumed where it stopped.
 - **Upload management.** `Client` creates, inspects, deletes and concatenates uploads on the server.
 - **Low-level control when you need it.** `Stream` is a bare tus transfer sequence without buffering,
   so you can build your own chunking, buffering or retry strategy on top of it.
@@ -133,13 +134,13 @@ More examples are available in the [package documentation](https://pkg.go.dev/gi
 
 ## RUFH
 
-**Resumable Uploads for HTTP** (RUFH) is the IETF successor to tus v1. It is still an
+**Resumable Uploads for HTTP** (RUFH) is the IETF successor to TUS v1. It is still an
 experimental [Internet-Draft](https://datatracker.ietf.org/doc/draft-ietf-httpbis-resumable-upload/), so the
 protocol may change before it becomes a standard. The [`rufh`](https://pkg.go.dev/github.com/bdragon300/tusgo/v2/rufh)
 subpackage fully implements [draft-ietf-httpbis-resumable-upload-16](https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-16.html).
 
-RUFH differs significantly from tus v1 and the two protocols are not compatible: use the `rufh` subpackage for RUFH
-servers and the root package for tus v1 servers. Unlike tus v1, RUFH does not support parallel uploads and
+RUFH differs significantly from TUS v1 and the two protocols are not compatible: use the `rufh` subpackage for RUFH
+servers and the root package for TUS v1 servers. Unlike TUS v1, RUFH does not support parallel uploads and
 concatenation.
 
 [Package documentation](https://pkg.go.dev/github.com/bdragon300/tusgo/v2/rufh).
@@ -147,7 +148,7 @@ concatenation.
 ### Features
 
 - **Resumable chunked uploads that work with stdlib.** `rufh.Upload` implements `io.Writer`, so it plugs into the same
-  `tusgo.ChunkedWriter` used for tus v1. After a failure, the transfer may be resumed where it stopped.
+  `tusgo.ChunkedWriter` used for TUS v1. After a failure, the transfer may be resumed where it stopped.
 - **Upload management.** `rufh.Client` creates, fetches and cancels uploads on the server.
 - **Single-request uploads.** `SubmitUpload` creates an upload, transfers the data and completes the upload in one
   request.
@@ -209,7 +210,7 @@ func main() {
 	for {
 		_, err := io.Copy(w, f)
 		switch {
-		case tusgo.IsErrorRetryable(err):
+		case rufh.IsErrorRetryable(err):
 			var re rufh.Error
 			if errors.Is(err, rufh.ErrOffsetsNotSynced) && errors.As(err, &re) {
 				advance := re.UploadOffset() - u.Offset
@@ -222,12 +223,13 @@ func main() {
 			} else {
 				time.Sleep(time.Second)
 			}
+			continue
 		case err != nil:
 			log.Fatalf("Written %d bytes, permanent error: %s", u.Offset, err)
 		}
 		break
 	}
-	if _, err = u.Finalize(nil); err == nil {
+	if _, err = u.Finalize(nil); err != nil {
 		log.Fatalf("Failed to finalize upload: %s", err)
 	}
 	log.Printf("Written %d bytes, location: %s\n", u.Offset, u.Location())
