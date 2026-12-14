@@ -50,11 +50,18 @@ func Example_resumable() {
 			}
 		}
 
-		var re rufh.Error
 		switch {
-		case errors.Is(err, rufh.ErrOffsetsNotSynced) && errors.As(err, &re) && re.UploadOffset() >= 0:
-			d := re.UploadOffset() - u.Offset // ErrOffsetsNotSynced contains the correct server offset
-			u.Offset = re.UploadOffset()
+		case errors.Is(err, rufh.ErrOffsetsNotSynced):
+			var re rufh.Error
+			oldOffset := u.Offset
+			// Adopt the server offset from the error. Servers supporting only older interop versions
+			// may not report it, so fetch it from the server instead
+			if errors.As(err, &re) && re.UploadOffset() >= 0 {
+				u.Offset = re.UploadOffset()
+			} else if _, err := u.Sync(); err != nil {
+				log.Fatalf("Failed to sync upload: %s", err)
+			}
+			d := u.Offset - oldOffset
 			// Skip the buffered data the server already has, or re-read the file from the server offset
 			if !w.Advance(d) {
 				if _, err := f.Seek(u.Offset, io.SeekStart); err != nil {

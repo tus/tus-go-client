@@ -118,16 +118,21 @@ func (e Error) UploadFinalized() bool {
 // UploadOffset returns the upload offset reported in the Upload-Offset header of the error response.
 // It returns -1 if e carries no response or if the header is absent or not a valid non-negative integer.
 //
-// It's guaranteed, that UploadOffset always returns a non-negative value on [ErrOffsetsNotSynced], where it allows
-// the client to resynchronize Upload.Offset directly from the error, avoiding the additional round trip performed
-// by [Upload.Sync].
+// On [ErrOffsetsNotSynced] error, UploadOffset returns the non-negative offset, enabling the client to
+// resynchronize Upload.Offset directly from the error, avoiding the additional round trip.
+// However, the older servers may not support this mechanism, so if UploadOffset returns -1, call [Upload.Sync] instead
+// to adopt the server state before retrying the transfer.
 //
 // Example:
 //
 //	_, err := upload.Write(data) // Write or Finalize
 //	var re rufh.Error
-//	if errors.Is(err, rufh.ErrOffsetsNotSynced) && errors.As(err, &re) {
-//		upload.Offset = re.UploadOffset()
+//	if errors.Is(err, rufh.ErrOffsetsNotSynced) {
+//		if errors.As(err, &re) && re.UploadOffset() >= 0 {
+//			upload.Offset = re.UploadOffset()
+//		} else if _, err = upload.Sync(); err != nil {
+//			return err
+//		}
 //	}
 func (e Error) UploadOffset() int64 {
 	if e.resp == nil {

@@ -778,14 +778,17 @@ var _ = Describe("Upload", func() {
 					Entry(`Upload-Complete "?1"`, "?1"),
 					Entry("no Upload-Complete", ""),
 				)
-				DescribeTable("should return (0, offsets not synced error) on 409 with Upload-Offset",
-					func(uploadComplete, limit string) {
+				DescribeTable("should return (0, offsets not synced error) on 409 with or without Upload-Offset",
+					func(uploadComplete, limit, offset string, expectOffset int64) {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusConflict,
-							"Upload-Offset", "50", "Upload-Complete", uploadComplete, "Upload-Limit", limit)))
+							"Upload-Offset", offset, "Upload-Complete", uploadComplete, "Upload-Limit", limit)))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
 
 						n, err := u.Write(tData)
 						Ω(err).Should(MatchError(ErrOffsetsNotSynced))
+						var re Error
+						Ω(errors.As(err, &re)).Should(BeTrue())
+						Ω(re.UploadOffset()).Should(Equal(expectOffset))
 						Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusConflict), HaveHTTPBody([]byte(tErrBody))))
 						Ω(n).Should(BeZero())
 						// Upload-Limit in 409 is ignored
@@ -796,12 +799,14 @@ var _ = Describe("Upload", func() {
 						Ω(u.complete).Should(Equal(uploadComplete == "?1"))
 						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 					},
-					Entry(`Upload-Complete "?1", no Upload-Limit`, "?1", ""),
-					Entry("no Upload-Complete, no Upload-Limit", "", ""),
-					Entry(`Upload-Complete "?1", correct Upload-Limit`, "?1", tLimitOther.header),
-					Entry("no Upload-Complete, correct Upload-Limit", "", tLimitOther.header),
+					Entry(`Upload-Complete "?1", no Upload-Limit`, "?1", "", "50", int64(50)),
+					Entry("no Upload-Complete, no Upload-Limit", "", "", "50", int64(50)),
+					Entry(`Upload-Complete "?1", correct Upload-Limit`, "?1", tLimitOther.header, "50", int64(50)),
+					Entry("no Upload-Complete, correct Upload-Limit", "", tLimitOther.header, "50", int64(50)),
+					Entry(`Upload-Complete "?1", no Upload-Offset`, "?1", "", "", int64(-1)),
+					Entry("no Upload-Complete, no Upload-Offset", "", "", "", int64(-1)),
 				)
-				DescribeTable("should return (0, protocol error) on 409 with missing or incorrect Upload-Offset",
+				DescribeTable("should return (0, protocol error) on 409 with incorrect Upload-Offset",
 					func(uploadComplete, offset string) {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
 							Reply(tReply(http.StatusConflict, "Upload-Offset", offset, "Upload-Complete", uploadComplete)))
@@ -818,8 +823,6 @@ var _ = Describe("Upload", func() {
 						Ω(u.complete).Should(Equal(uploadComplete == "?1"))
 						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 					},
-					Entry(`Upload-Complete "?1", no Upload-Offset`, "?1", ""),
-					Entry("no Upload-Complete, no Upload-Offset", "", ""),
 					Entry(`Upload-Complete "?1", Upload-Offset is not a number`, "?1", "abc"),
 					Entry("no Upload-Complete, Upload-Offset is not a number", "", "abc"),
 					Entry(`Upload-Complete "?1", Upload-Offset is negative`, "?1", "-1"),
@@ -1900,14 +1903,17 @@ var _ = Describe("Upload", func() {
 					Entry(`Upload-Complete "?1"`, "?1"),
 					Entry("no Upload-Complete", ""),
 				)
-				DescribeTable("should return (0, offsets not synced error) on 409 with Upload-Offset",
-					func(uploadComplete, limit string) {
+				DescribeTable("should return (0, offsets not synced error) on 409 with or without Upload-Offset",
+					func(uploadComplete, limit, offset string, expectOffset int64) {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusConflict,
-							"Upload-Offset", "50", "Upload-Complete", uploadComplete, "Upload-Limit", limit)))
+							"Upload-Offset", offset, "Upload-Complete", uploadComplete, "Upload-Limit", limit)))
 						u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
 
 						n, err := u.Finalize(tData)
 						Ω(err).Should(MatchError(ErrOffsetsNotSynced))
+						var re Error
+						Ω(errors.As(err, &re)).Should(BeTrue())
+						Ω(re.UploadOffset()).Should(Equal(expectOffset))
 						Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusConflict), HaveHTTPBody([]byte(tErrBody))))
 						Ω(n).Should(BeZero())
 						// Upload-Limit in 409 is ignored
@@ -1918,12 +1924,14 @@ var _ = Describe("Upload", func() {
 						Ω(u.complete).Should(Equal(uploadComplete == "?1"))
 						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 					},
-					Entry(`Upload-Complete "?1", no Upload-Limit`, "?1", ""),
-					Entry("no Upload-Complete, no Upload-Limit", "", ""),
-					Entry(`Upload-Complete "?1", correct Upload-Limit`, "?1", tLimitOther.header),
-					Entry("no Upload-Complete, correct Upload-Limit", "", tLimitOther.header),
+					Entry(`Upload-Complete "?1", no Upload-Limit`, "?1", "", "50", int64(50)),
+					Entry("no Upload-Complete, no Upload-Limit", "", "", "50", int64(50)),
+					Entry(`Upload-Complete "?1", correct Upload-Limit`, "?1", tLimitOther.header, "50", int64(50)),
+					Entry("no Upload-Complete, correct Upload-Limit", "", tLimitOther.header, "50", int64(50)),
+					Entry(`Upload-Complete "?1", no Upload-Offset`, "?1", "", "", int64(-1)),
+					Entry("no Upload-Complete, no Upload-Offset", "", "", "", int64(-1)),
 				)
-				DescribeTable("should return (0, protocol error) on 409 with missing or incorrect Upload-Offset",
+				DescribeTable("should return (0, protocol error) on 409 with incorrect Upload-Offset",
 					func(uploadComplete, offset string) {
 						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
 							Reply(tReply(http.StatusConflict, "Upload-Offset", offset, "Upload-Complete", uploadComplete)))
@@ -1940,8 +1948,6 @@ var _ = Describe("Upload", func() {
 						Ω(u.complete).Should(Equal(uploadComplete == "?1"))
 						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
 					},
-					Entry(`Upload-Complete "?1", no Upload-Offset`, "?1", ""),
-					Entry("no Upload-Complete, no Upload-Offset", "", ""),
 					Entry(`Upload-Complete "?1", Upload-Offset is not a number`, "?1", "abc"),
 					Entry("no Upload-Complete, Upload-Offset is not a number", "", "abc"),
 					Entry(`Upload-Complete "?1", Upload-Offset is negative`, "?1", "-1"),

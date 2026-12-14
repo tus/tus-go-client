@@ -44,7 +44,7 @@ func NewUpload(location string, client Client) (*Upload, error) {
 //
 // Offset is advanced automatically as data is transferred, but before the first transfer it must match the offset
 // on the server, otherwise the transfer fails with [ErrOffsetsNotSynced]. Possible ways to synchronize offsets are:
-//   - use [Error.UploadOffset] to get the correct offset from the error
+//   - use [Error.UploadOffset] to get the correct offset from the error, if the server has reported it
 //   - call [Upload.Sync] to adopt the server state
 //   - obtain an already synchronized Upload with [Client.GetUpload]
 //   - set Offset manually if it is known in advance
@@ -445,10 +445,11 @@ func (u *Upload) appendUpload(p []byte, uploadComplete string) (*http.Response, 
 	case resp.StatusCode == http.StatusNotFound:
 		return resp, advance, newError(ErrUploadDoesNotExist, resp, nil)
 	case resp.StatusCode == http.StatusConflict:
-		// 409 response must contain the server offset
+		// Draft-16 requires the server offset in the 409 response, but servers supporting only older
+		// interop versions may not send the Upload-Offset header, so it is optional here.
 		v := resp.Header.Get("Upload-Offset")
 		if v == "" {
-			return resp, advance, newError(ErrProtocol, resp, errors.New("missed required header in 409 response: Upload-Offset"))
+			return resp, advance, newError(ErrOffsetsNotSynced, resp, fmt.Errorf("offsets sent=%d, server offset did not received", oldOffset))
 		}
 		offset, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {

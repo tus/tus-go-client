@@ -211,11 +211,16 @@ func main() {
 		_, err := io.Copy(w, f)
 		switch {
 		case rufh.IsErrorRetryable(err):
-			var re rufh.Error
-			if errors.Is(err, rufh.ErrOffsetsNotSynced) && errors.As(err, &re) {
-				advance := re.UploadOffset() - u.Offset
-				u.Offset = re.UploadOffset()
-				if !w.Advance(advance) {
+			if errors.Is(err, rufh.ErrOffsetsNotSynced) {
+				var re rufh.Error
+				oldOffset := u.Offset
+				// Servers supporting only older interop versions may not report the offset in the error
+				if errors.As(err, &re) && re.UploadOffset() >= 0 {
+					u.Offset = re.UploadOffset()
+				} else if _, err := u.Sync(); err != nil {
+					log.Fatalf("Failed to sync upload: %s", err)
+				}
+				if !w.Advance(u.Offset - oldOffset) {
 					if _, err := f.Seek(u.Offset, io.SeekStart); err != nil {
 						log.Fatalf("Failed to seek file: %s", err)
 					}
