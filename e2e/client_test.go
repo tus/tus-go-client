@@ -7,6 +7,7 @@ import (
 	"path"
 
 	"github.com/bdragon300/tusgo/v2"
+	"github.com/bdragon300/tusgo/v2/e2e/internal/tusdtest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/tus/tusd/v2/pkg/handler"
@@ -15,8 +16,8 @@ import (
 var _ = Describe("Client", func() {
 	Context("capabilities", func() {
 		It("should obtain the server capabilities", func() {
-			srv := startServer(func(cfg *handler.Config) { cfg.MaxSize = 1024 }, nil)
-			cl := srv.NewClient()
+			srv := tusdtest.StartServer(func(cfg *handler.Config) { cfg.MaxSize = 1024 }, nil)
+			cl := newClient(srv)
 
 			caps, err := cl.FetchCapabilities()
 
@@ -31,8 +32,8 @@ var _ = Describe("Client", func() {
 		})
 
 		It("should refuse to delete an upload if the server does not support termination", func() {
-			srv := startServer(func(cfg *handler.Config) { cfg.DisableTermination = true }, nil)
-			cl := srv.NewClient()
+			srv := tusdtest.StartServer(func(cfg *handler.Config) { cfg.DisableTermination = true }, nil)
+			cl := newClient(srv)
 
 			u, err := cl.CreateUpload(10, false, nil)
 			Expect(err).NotTo(HaveOccurred())
@@ -43,8 +44,8 @@ var _ = Describe("Client", func() {
 		})
 
 		It("should refuse to concatenate uploads if the server does not support concatenation", func() {
-			srv := startServer(func(cfg *handler.Config) { cfg.DisableConcatenation = true }, nil)
-			cl := srv.NewClient()
+			srv := tusdtest.StartServer(func(cfg *handler.Config) { cfg.DisableConcatenation = true }, nil)
+			cl := newClient(srv)
 			u, err := cl.CreateUpload(10, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			u.Partial = true
@@ -57,7 +58,7 @@ var _ = Describe("Client", func() {
 
 	Context("sending requests", func() {
 		It("should use http.DefaultClient if neither Client nor DoRequest is set", func() {
-			srv := startServer(nil, nil)
+			srv := tusdtest.StartServer(nil, nil)
 			cl := tusgo.NewClient(srv.BaseURL)
 
 			caps, err := cl.FetchCapabilities()
@@ -67,8 +68,8 @@ var _ = Describe("Client", func() {
 		})
 
 		It("should send all requests, including the stream ones, via DoRequest", func() {
-			srv := startServer(nil, nil)
-			cl := srv.NewClient()
+			srv := tusdtest.StartServer(nil, nil)
+			cl := newClient(srv)
 			var methods []string
 			cl.DoRequest = func(req *http.Request) (*http.Response, error) {
 				methods = append(methods, req.Method)
@@ -80,7 +81,7 @@ var _ = Describe("Client", func() {
 			s := newStream(cl, u)
 			_, err = s.Sync()
 			Expect(err).NotTo(HaveOccurred())
-			_, err = s.Write(randomData(1000))
+			_, err = s.Write(tusdtest.RandomData(1000))
 
 			Expect(err).NotTo(HaveOccurred())
 			// Single OPTIONS request is shared by the extension check and the protocol version negotiation
@@ -88,18 +89,18 @@ var _ = Describe("Client", func() {
 		})
 
 		It("should cancel the transfer by the request context set in DoRequest", func() {
-			srv := startServer(nil, nil)
-			cl := srv.NewClient()
+			srv := tusdtest.StartServer(nil, nil)
+			cl := newClient(srv)
 			u, err := cl.CreateUpload(1000, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			streamCl := srv.NewClient()
+			streamCl := newClient(srv)
 			streamCl.DoRequest = func(req *http.Request) (*http.Response, error) {
 				return srv.Client().Do(req.WithContext(ctx))
 			}
-			_, err = newStream(streamCl, u).Write(randomData(1000))
+			_, err = newStream(streamCl, u).Write(tusdtest.RandomData(1000))
 
 			Expect(err).To(MatchError(context.Canceled))
 			got, err := cl.GetUpload(u.Location)
@@ -109,12 +110,12 @@ var _ = Describe("Client", func() {
 	})
 
 	Context("upload lifecycle", func() {
-		var srv *tusServer
+		var srv *tusdtest.Server
 		var cl *tusgo.Client
 
 		BeforeEach(func() {
-			srv = startServer(func(cfg *handler.Config) { cfg.MaxSize = 1024 * 1024 }, nil)
-			cl = srv.NewClient()
+			srv = tusdtest.StartServer(func(cfg *handler.Config) { cfg.MaxSize = 1024 * 1024 }, nil)
+			cl = newClient(srv)
 		})
 
 		It("should create an upload and get it back", func() {
@@ -187,16 +188,16 @@ var _ = Describe("Client", func() {
 	})
 
 	Context("creation with upload", func() {
-		var srv *tusServer
+		var srv *tusdtest.Server
 		var cl *tusgo.Client
 
 		BeforeEach(func() {
-			srv = startServer(nil, nil)
-			cl = srv.NewClient()
+			srv = tusdtest.StartServer(nil, nil)
+			cl = newClient(srv)
 		})
 
 		It("should create an upload with all its data", func() {
-			data := randomData(1000)
+			data := tusdtest.RandomData(1000)
 
 			n, u, err := cl.CreateUploadWithData(data, int64(len(data)), false, map[string]string{"k": "v"})
 
@@ -211,7 +212,7 @@ var _ = Describe("Client", func() {
 		})
 
 		It("should create an upload with the beginning of its data and continue with a stream", func() {
-			data := randomData(1000)
+			data := tusdtest.RandomData(1000)
 
 			_, u, err := cl.CreateUploadWithData(data[:300], int64(len(data)), false, nil)
 			Expect(err).NotTo(HaveOccurred())

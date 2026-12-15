@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/bdragon300/tusgo/v2"
+	"github.com/bdragon300/tusgo/v2/e2e/internal/tusdtest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -18,8 +19,8 @@ var _ = Describe("ChunkedWriter", func() {
 		chunks = (dataSize + chunkSize - 1) / chunkSize
 	)
 
-	var srv *tusServer
-	var patches *requestCounter
+	var srv *tusdtest.Server
+	var patches *tusdtest.RequestCounter
 	var cl *tusgo.Client
 	var data []byte
 	var u tusgo.Upload
@@ -27,10 +28,10 @@ var _ = Describe("ChunkedWriter", func() {
 	BeforeEach(func() {
 		var err error
 
-		patches = &requestCounter{method: http.MethodPatch}
-		srv = startServer(nil, patches.Middleware)
-		cl = srv.NewClient()
-		data = randomData(dataSize)
+		patches = tusdtest.NewRequestCounter(http.MethodPatch)
+		srv = tusdtest.StartServer(nil, patches.Middleware)
+		cl = newClient(srv)
+		data = tusdtest.RandomData(dataSize)
 		u, err = cl.CreateUpload(dataSize, false, nil)
 		Expect(err).NotTo(HaveOccurred())
 	})
@@ -44,7 +45,7 @@ var _ = Describe("ChunkedWriter", func() {
 		Expect(n).To(BeEquivalentTo(dataSize))
 		Expect(s.Tell()).To(BeEquivalentTo(dataSize))
 		Expect(w.Buffer()).To(BeEmpty())
-		Expect(patches.count.Load()).To(BeEquivalentTo(chunks))
+		Expect(patches.Count()).To(BeEquivalentTo(chunks))
 		Expect(srv.StoredData(u.Location)).To(Equal(data))
 
 		got, err := cl.GetUpload(u.Location)
@@ -61,14 +62,14 @@ var _ = Describe("ChunkedWriter", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(n).To(BeEquivalentTo(dataSize))
 		Expect(s.Tell()).To(BeEquivalentTo(dataSize))
-		Expect(patches.count.Load()).To(BeEquivalentTo(chunks))
+		Expect(patches.Count()).To(BeEquivalentTo(chunks))
 		Expect(srv.StoredData(u.Location)).To(Equal(data))
 	})
 
 	It("should not limit reading by the upload size, and keep the chunk rejected by the server in the buffer", func() {
 		const fullChunksSize = (chunks - 1) * chunkSize
 		s, w := newChunkedWriter(cl, u, chunkSize)
-		src := append(data, randomData(1000)...)
+		src := append(data, tusdtest.RandomData(1000)...)
 		rd := bytes.NewReader(src)
 
 		// The last chunk overflows the upload, so the server rejects it entirely
@@ -79,7 +80,7 @@ var _ = Describe("ChunkedWriter", func() {
 		Expect(rd.Len()).To(Equal(0))
 		Expect(s.Tell()).To(BeEquivalentTo(fullChunksSize))
 		Expect(w.Buffer()).To(Equal(src[fullChunksSize:]))
-		Expect(patches.count.Load()).To(BeEquivalentTo(chunks))
+		Expect(patches.Count()).To(BeEquivalentTo(chunks))
 		Expect(srv.StoredData(u.Location)).To(Equal(data[:fullChunksSize]))
 	})
 
@@ -93,7 +94,7 @@ var _ = Describe("ChunkedWriter", func() {
 		Expect(err).To(MatchError(tusgo.ErrTooLarge))
 		Expect(n).To(Equal(fullChunksSize))
 		Expect(s.Tell()).To(BeEquivalentTo(fullChunksSize))
-		Expect(patches.count.Load()).To(BeEquivalentTo(chunks))
+		Expect(patches.Count()).To(BeEquivalentTo(chunks))
 		Expect(srv.StoredData(u.Location)).To(Equal(data[:fullChunksSize]))
 	})
 

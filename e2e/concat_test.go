@@ -4,12 +4,13 @@ import (
 	"bytes"
 
 	"github.com/bdragon300/tusgo/v2"
+	"github.com/bdragon300/tusgo/v2/e2e/internal/tusdtest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 var _ = Describe("Concatenation", func() {
-	var srv *tusServer
+	var srv *tusdtest.Server
 	var cl *tusgo.Client
 	var parts [][]byte
 
@@ -25,9 +26,9 @@ var _ = Describe("Concatenation", func() {
 	}
 
 	BeforeEach(func() {
-		srv = startServer(nil, nil)
-		cl = srv.NewClient()
-		parts = [][]byte{randomData(1000), randomData(1), randomData(5000)}
+		srv = tusdtest.StartServer(nil, nil)
+		cl = newClient(srv)
+		parts = [][]byte{tusdtest.RandomData(1000), tusdtest.RandomData(1), tusdtest.RandomData(5000)}
 	})
 
 	It("should concatenate the finished partial uploads", func() {

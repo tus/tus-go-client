@@ -20,6 +20,11 @@ linters:
         linters:
           - gocritic
           - revive
+      - path: e2e/.*\.go
+        linters:
+          - gocritic
+          - revive
+          - staticcheck
   settings:
     revive:
       rules:

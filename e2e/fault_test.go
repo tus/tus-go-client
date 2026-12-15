@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/bdragon300/tusgo/v2"
+	"github.com/bdragon300/tusgo/v2/e2e/internal/tusdtest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -20,13 +21,13 @@ var _ = Describe("Fault recovery", func() {
 	var data []byte
 
 	BeforeEach(func() {
-		data = randomData(dataSize)
+		data = tusdtest.RandomData(dataSize)
 	})
 
 	Context("server accepts only a part of the sent data", func() {
 		It("should return ErrIncompleteWrite in Stream and resume from the accepted bytes", func() {
-			srv := startServer(nil, injectFault(http.MethodPatch, 1, acceptOnly(dataSize/3)))
-			cl := srv.NewClient()
+			srv := tusdtest.StartServer(nil, tusdtest.InjectFault(http.MethodPatch, 1, tusdtest.AcceptOnly(dataSize/3)))
+			cl := newClient(srv)
 			u, err := cl.CreateUpload(dataSize, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			s := newStream(cl, u)
@@ -44,9 +45,9 @@ var _ = Describe("Fault recovery", func() {
 		})
 
 		It("should return ErrIncompleteWrite in ChunkedWriter and resend the rest of the chunk on the next ReadFrom call", func() {
-			patches := &requestCounter{method: http.MethodPatch}
-			srv := startServer(nil, chain(patches.Middleware, injectFault(http.MethodPatch, 2, acceptOnly(100))))
-			cl := srv.NewClient()
+			patches := tusdtest.NewRequestCounter(http.MethodPatch)
+			srv := tusdtest.StartServer(nil, tusdtest.Chain(patches.Middleware, tusdtest.InjectFault(http.MethodPatch, 2, tusdtest.AcceptOnly(100))))
+			cl := newClient(srv)
 			u, err := cl.CreateUpload(dataSize, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			s, w := newChunkedWriter(cl, u, chunkSize)
@@ -63,15 +64,15 @@ var _ = Describe("Fault recovery", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(n).To(BeEquivalentTo(dataSize - 2*chunkSize))
 			Expect(s.Tell()).To(BeEquivalentTo(dataSize))
-			Expect(patches.count.Load()).To(BeEquivalentTo(chunks + 1))
+			Expect(patches.Count()).To(BeEquivalentTo(chunks + 1))
 			Expect(srv.StoredData(u.Location)).To(Equal(data))
 		})
 	})
 
 	Context("server fails to handle a request", func() {
 		It("should keep the chunk in ChunkedWriter buffer and resend it on the next ReadFrom call", func() {
-			srv := startServer(nil, injectFault(http.MethodPatch, 3, replyStatus(http.StatusInternalServerError)))
-			cl := srv.NewClient()
+			srv := tusdtest.StartServer(nil, tusdtest.InjectFault(http.MethodPatch, 3, tusdtest.ReplyStatus(http.StatusInternalServerError)))
+			cl := newClient(srv)
 			u, err := cl.CreateUpload(dataSize, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			s, w := newChunkedWriter(cl, u, chunkSize)
@@ -95,8 +96,8 @@ var _ = Describe("Fault recovery", func() {
 
 	Context("response is lost after the server has stored the data", func() {
 		It("should adopt the server offset after Sync, drop the stored chunk with Reset and continue in ChunkedWriter", func() {
-			srv := startServer(nil, injectFault(http.MethodPatch, 2, dropResponse()))
-			cl := srv.NewClient()
+			srv := tusdtest.StartServer(nil, tusdtest.InjectFault(http.MethodPatch, 2, tusdtest.DropResponse()))
+			cl := newClient(srv)
 			u, err := cl.CreateUpload(dataSize, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			s, w := newChunkedWriter(cl, u, chunkSize)

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/bdragon300/tusgo/v2"
+	"github.com/bdragon300/tusgo/v2/e2e/internal/tusdtest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -11,8 +12,8 @@ import (
 var _ = Describe("Stream", func() {
 	const dataSize = 100 * 1024
 
-	var srv *tusServer
-	var patches *requestCounter
+	var srv *tusdtest.Server
+	var patches *tusdtest.RequestCounter
 	var cl *tusgo.Client
 	var data []byte
 	var u tusgo.Upload
@@ -20,10 +21,10 @@ var _ = Describe("Stream", func() {
 	BeforeEach(func() {
 		var err error
 
-		patches = &requestCounter{method: http.MethodPatch}
-		srv = startServer(nil, patches.Middleware)
-		cl = srv.NewClient()
-		data = randomData(dataSize)
+		patches = tusdtest.NewRequestCounter(http.MethodPatch)
+		srv = tusdtest.StartServer(nil, patches.Middleware)
+		cl = newClient(srv)
+		data = tusdtest.RandomData(dataSize)
 		u, err = cl.CreateUpload(dataSize, false, nil)
 		Expect(err).NotTo(HaveOccurred())
 	})
@@ -36,7 +37,7 @@ var _ = Describe("Stream", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(n).To(Equal(dataSize))
 		Expect(s.Tell()).To(BeEquivalentTo(dataSize))
-		Expect(patches.count.Load()).To(BeEquivalentTo(1))
+		Expect(patches.Count()).To(BeEquivalentTo(1))
 		Expect(srv.StoredData(u.Location)).To(Equal(data))
 
 		got, err := cl.GetUpload(u.Location)
@@ -55,7 +56,7 @@ var _ = Describe("Stream", func() {
 		}
 
 		Expect(s.Tell()).To(BeEquivalentTo(dataSize))
-		Expect(patches.count.Load()).To(BeEquivalentTo(len(parts)))
+		Expect(patches.Count()).To(BeEquivalentTo(len(parts)))
 		Expect(srv.StoredData(u.Location)).To(Equal(data))
 	})
 
