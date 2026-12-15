@@ -928,6 +928,27 @@ var _ = Describe("Client", func() {
 					Entry(`Location /uploads/1, Upload-Limit "max-size=1000, min-size=10, max-append-size=500, min-append-size=5, max-age=3600", length 100`, "/uploads/1", tLimitSamples[2], int64(100)),
 					Entry(`Location uploads/1, Upload-Limit "max-size=1000, min-size=10, max-append-size=500, min-append-size=5, max-age=3600", length 100`, "uploads/1", tLimitSamples[2], int64(100)),
 				)
+				// Unspecified behavior: the protocol does not allow the server to complete the upload unless the client
+				// requests it (Upload-Complete: ?1), but some servers implicitly complete the upload when it gets filled up.
+				DescribeTable("should return (resumable upload, nil) and mark the upload complete on 2xx with Upload-Complete=?1",
+					func(length int64) {
+						srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
+							Reply(tReply(http.StatusCreated, "Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header, "Upload-Complete", "?1")))
+
+						u, err := testClient.InitiateUpload(length, tData, "", "")
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(u.ResumableLocation()).Should(Equal("https://storage.example.com/uploads/1"))
+						Ω(u.FinalizedLocation()).Should(BeEmpty())
+						Ω(u.Offset).Should(BeEquivalentTo(len(tData)))
+						Ω(u.length).Should(BeEquivalentTo(length))
+						Ω(u.complete).Should(BeTrue())
+						Ω(u.Completed()).Should(BeTrue())
+						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+					},
+					Entry("filled up the upload", int64(len(tData))),
+					Entry("not filled up the upload", int64(100)),
+					Entry("unknown length", int64(-1)),
+				)
 				It("should not be affected by other headers", func() {
 					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).Reply(tReply(http.StatusCreated,
 						"Location", "https://storage.example.com/uploads/1",
@@ -1191,20 +1212,6 @@ var _ = Describe("Client", func() {
 					Entry("incorrect Upload-Limit", "Upload-Limit", tBadLimit),
 					Entry("missing Upload-Limit"),
 				)
-				It("should return (upload, protocol error) on 2xx with Upload-Complete=?1", func() {
-					srvMock.AddMocks(tRequest(http.MethodPost, tUploadPath).
-						Reply(tReply(http.StatusCreated, "Location", "https://storage.example.com/uploads/1", "Upload-Limit", tLimitSamples[0].header, "Upload-Complete", "?1")))
-
-					u, err := testClient.InitiateUpload(100, tData, "", "")
-					Ω(err).Should(MatchError(ErrProtocol))
-					Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusCreated), HaveHTTPBody([]byte(tErrBody))))
-					Ω(u.ResumableLocation()).Should(Equal("https://storage.example.com/uploads/1"))
-					Ω(u.FinalizedLocation()).Should(BeEmpty())
-					Ω(u.Offset).Should(BeEquivalentTo(len(tData)))
-					Ω(u.length).Should(BeEquivalentTo(100))
-					Ω(u.complete).Should(BeTrue())
-					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-				})
 				It("should return (nil, error) on connection loss", func() {
 					script.set(true)
 

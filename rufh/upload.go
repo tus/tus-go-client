@@ -139,6 +139,10 @@ type Upload struct {
 // On success, it's guaranteed the server has confirmed all of p. In this case, Write returns len(p), and Offset
 // is advanced by len(p).
 //
+// Note, that some servers may implicitly mark the upload complete when it gets filled up
+// (i.e. Offset reaches the upload length), even though Write does not request that. Check [Upload.Completed]
+// to find out.
+//
 // On failure, Write returns the number of bytes the server confirmed through interim (1xx) responses before the error
 // occurred, and Offset is advanced accordingly. Because the server may have persisted more data than it reported,
 // n is a lower bound. It's recommended to call [Upload.Sync] to resynchronize Offset before retrying.
@@ -178,9 +182,9 @@ func (u *Upload) Write(p []byte) (n int, err error) {
 	/* 2xx response */
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
-		// According to the protocol, the server must not finalize the upload in 2xx response when not to requested by the client to do so.
-		// It seems this is a some kind of malfunction, so we don't change the upload state here
-		return advance, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
+		// Although the protocol requires the server to mark the upload complete only on the client's demand,
+		// some servers may implicitly mark the upload complete when it gets filled up.
+		u.complete = true
 	}
 
 	return advance, nil

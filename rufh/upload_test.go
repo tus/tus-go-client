@@ -339,6 +339,29 @@ var _ = Describe("Upload", func() {
 					Entry("negative", "-1"),
 					Entry("not a number", "abc"),
 				)
+				// Unspecified behavior: the protocol does not allow the server to complete the upload unless the client
+				// requests it (Upload-Complete: ?1), but some servers implicitly complete the upload when it gets filled up.
+				DescribeTable("should return (len(p), nil) and mark the upload complete on 2xx with Upload-Complete=?1",
+					func(offset, length int64) {
+						srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").
+							Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
+						u := newTestUpload(srvMock.URL()+"/uploads/1", offset, length)
+
+						n, err := u.Write(tData)
+						Ω(err).ShouldNot(HaveOccurred())
+						Ω(n).Should(Equal(len(tData)))
+						Ω(u.Offset).Should(BeEquivalentTo(offset + int64(len(tData))))
+						Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+						Ω(u.FinalizedLocation()).Should(BeEmpty())
+						Ω(u.length).Should(BeEquivalentTo(length))
+						Ω(u.complete).Should(BeTrue())
+						Ω(u.Completed()).Should(BeTrue())
+						Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+					},
+					Entry("filled up the upload", int64(89), int64(100)),
+					Entry("not filled up the upload", int64(10), int64(100)),
+					Entry("unknown length", int64(10), int64(-1)),
+				)
 				It("should not be affected by other headers", func() {
 					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK,
 						"Location", "https://storage.example.com/uploads/2",
@@ -439,6 +462,23 @@ var _ = Describe("Upload", func() {
 					Entry(`Upload-Complete "?0"`, "?0"),
 					Entry("no Upload-Complete", ""),
 				)
+				// Unspecified behavior: the protocol does not allow the server to complete the upload unless the client
+				// requests it (Upload-Complete: ?1), but some servers implicitly complete the upload when it gets filled up.
+				It("should return (len(p), nil) and mark the upload complete on 104 and 2xx with Upload-Complete=?1", func() {
+					script.set(false, i104("Upload-Offset", "94"))
+					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
+					u := newTestUpload(srvMock.URL()+"/uploads/1", 89, 100)
+
+					n, err := u.Write(tData)
+					Ω(err).ShouldNot(HaveOccurred())
+					Ω(n).Should(Equal(len(tData)))
+					Ω(u.Offset).Should(BeEquivalentTo(100))
+					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
+					Ω(u.FinalizedLocation()).Should(BeEmpty())
+					Ω(u.length).Should(BeEquivalentTo(100))
+					Ω(u.complete).Should(BeTrue())
+					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
+				})
 				DescribeTable("should not be affected by other headers",
 					func(interim ...interimResponse) {
 						script.set(false, interim...)
@@ -727,22 +767,6 @@ var _ = Describe("Upload", func() {
 				)
 			})
 			Context("request+response, no interim responses", func() {
-				It("should return (len(p), protocol error) on 2xx with Upload-Complete=?1", func() {
-					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
-					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
-
-					n, err := u.Write(tData)
-					Ω(err).Should(MatchError(ErrProtocol))
-					Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusOK), HaveHTTPBody([]byte(tErrBody))))
-					Ω(n).Should(Equal(len(tData)))
-					// Unrequested completion in 2xx is a server malfunction, so the upload state is not changed
-					Ω(u.Offset).Should(BeEquivalentTo(10 + int64(len(tData))))
-					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
-					Ω(u.FinalizedLocation()).Should(BeEmpty())
-					Ω(u.length).Should(BeEquivalentTo(100))
-					Ω(u.complete).Should(BeFalse())
-					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-				})
 				It("should return (0, upload not found error) on 404", func() {
 					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusNotFound)))
 					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
@@ -1002,23 +1026,6 @@ var _ = Describe("Upload", func() {
 					Entry("less than the offset", "9"),
 					Entry("greater than length", "101"),
 				)
-				It("should return (len(p), protocol error) on 104 and 2xx with Upload-Complete=?1", func() {
-					script.set(false, i104("Upload-Offset", "15"))
-					srvMock.AddMocks(tRequest(http.MethodPatch, "/uploads/1").Reply(tReply(http.StatusOK, "Upload-Complete", "?1")))
-					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)
-
-					n, err := u.Write(tData)
-					Ω(err).Should(MatchError(ErrProtocol))
-					Ω(tErrResponse(err)).Should(And(HaveHTTPStatus(http.StatusOK), HaveHTTPBody([]byte(tErrBody))))
-					Ω(n).Should(Equal(len(tData)))
-					// Unrequested completion in 2xx is a server malfunction, so the upload state is not changed
-					Ω(u.Offset).Should(BeEquivalentTo(10 + int64(len(tData))))
-					Ω(u.ResumableLocation()).Should(Equal(srvMock.URL() + "/uploads/1"))
-					Ω(u.FinalizedLocation()).Should(BeEmpty())
-					Ω(u.length).Should(BeEquivalentTo(100))
-					Ω(u.complete).Should(BeFalse())
-					Ω(u.limits).Should(Equal(new(tLimitSamples[0].limits)))
-				})
 				It("should return (confirmed size, error) on connection loss after 104", func() {
 					script.set(true, i104("Upload-Offset", "15"))
 					u := newTestUpload(srvMock.URL()+"/uploads/1", 10, 100)

@@ -325,8 +325,9 @@ func (c Client) SubmitUpload(data []byte, contentType, contentEncoding string) (
 // limits depending on the content type if it's specified. If server rejected the data because
 // of limits violation, InitiateUpload returns [ErrLimitsViolation] error.
 //
-// Note, that transferring the full data length in InitiateUpload does not automatically finalize the upload,
+// Note, that transferring the full data length in InitiateUpload should not automatically finalize the upload,
 // you must do this explicitly by [Upload.Finalize] method, or use [Client.SubmitUpload] method instead.
+// However, some servers may do this anyway automatically, so check [Upload.Completed] to find out.
 //
 // On failure, depending on the error nature (e.g. decoding errors), the server might preemptively close the
 // upload, marking it complete and rejecting further data transfer attempts to it. If the [Error.UploadFinalized] in the
@@ -366,8 +367,9 @@ func (c Client) InitiateUpload(length int64, data []byte, contentType, contentEn
 	}
 
 	if resp.Header.Get("Upload-Complete") == "?1" {
-		upload.complete = true // the upload accepts no further data
-		return &upload, newError(ErrProtocol, resp, errors.New("server unexpectedly marked the upload as complete"))
+		// Although the protocol requires the server to mark the upload complete only on the client's demand,
+		// some servers may implicitly mark the upload complete when it gets filled up.
+		upload.complete = true
 	}
 
 	return &upload, err

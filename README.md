@@ -15,9 +15,9 @@
 It fully supports the following protocols variants:
 
 - [tus 1.0.0 specification](https://tus.io/protocols/resumable-upload),
-  including the core protocol and all officially defined extensions. See [TUS v1](#tus-v1) below.
-- Experimental [Resumable Uploads for HTTP Draft-16](https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-16.html)
-  or *TUS v2*. See [RUFH](#rufh) below.
+  including the core protocol and all officially defined extensions. See [TUS v1.0.0](#tus-v1.0.0) below.
+- Experimental [Resumable Uploads for HTTP Draft-16](https://www.ietf.org/archive/id/draft-ietf-httpbis-resumable-upload-16.html). 
+  See [RUFH](#rufh) below.
 
 The API reference is available on [pkg.go.dev](https://pkg.go.dev/github.com/bdragon300/tusgo/v2).
 
@@ -27,7 +27,7 @@ The API reference is available on [pkg.go.dev](https://pkg.go.dev/github.com/bdr
 go get github.com/bdragon300/tusgo/v2
 ```
 
-## TUS v1
+## TUS v1.0.0
 
 ### Features
 
