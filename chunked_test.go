@@ -357,6 +357,199 @@ var _ = Describe("ChunkedWriter", func() {
 			Ω(data).Should(Equal(up.buf.Bytes()))
 		})
 	})
+	Context("MinWriteSize", func() {
+		// requestSizes returns the body size of every request received by the mock uploader
+		requestSizes := func(up *mockTusUploader) []int64 {
+			res := make([]int64, len(up.requests))
+			for i, r := range up.requests {
+				res[i] = r.ContentLength
+			}
+			return res
+		}
+
+		It("should return error without reading if MinWriteSize is greater than chunk size", func() {
+			s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+			w.MinWriteSize = 257
+			rd := bytes.NewReader(tRandomData(1024))
+
+			n, err := w.ReadFrom(rd)
+			Ω(n).Should(BeEquivalentTo(0))
+			Ω(err).Should(MatchError(ContainSubstring("min write size 257 is greater than chunk size 256")))
+			Ω(rd.Len()).Should(Equal(1024))
+			Ω(s.Tell()).Should(BeEquivalentTo(0))
+			Ω(w.Buffer()).Should(BeEmpty())
+		})
+		DescribeTable("should not limit writes if MinWriteSize is not positive",
+			func(minWriteSize int) {
+				up := mockUploader(4)
+				s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+				w.MinWriteSize = minWriteSize
+				data := tRandomData(1000)
+
+				Ω(w.ReadFrom(bytes.NewReader(data))).Should(BeEquivalentTo(1000))
+				Ω(s.Tell()).Should(BeEquivalentTo(1000))
+				Ω(w.Buffer()).Should(BeEmpty())
+				Ω(requestSizes(up)).Should(Equal([]int64{256, 256, 256, 232}))
+				Ω(data).Should(Equal(up.buf.Bytes()))
+			},
+			Entry("zero", 0),
+			Entry("negative", -1),
+		)
+		DescribeTable("should upload all data if the last chunk is not shorter than MinWriteSize",
+			func(dataSize, minWriteSize int, expectSizes []int64) {
+				up := mockUploader(len(expectSizes))
+				s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+				w.MinWriteSize = minWriteSize
+				data := tRandomData(dataSize)
+
+				Ω(w.ReadFrom(bytes.NewReader(data))).Should(BeEquivalentTo(dataSize))
+				Ω(s.Tell()).Should(BeEquivalentTo(dataSize))
+				Ω(w.Buffer()).Should(BeEmpty())
+				Ω(requestSizes(up)).Should(Equal(expectSizes))
+				Ω(data).Should(Equal(up.buf.Bytes()))
+			},
+			Entry("last chunk longer than MinWriteSize", 1000, 100, []int64{256, 256, 256, 232}),
+			Entry("last chunk equal to MinWriteSize", 1000, 232, []int64{256, 256, 256, 232}),
+			Entry("data aligned to chunk size, MinWriteSize equal to chunk size", 1024, 256, []int64{256, 256, 256, 256}),
+		)
+		DescribeTable("should return ErrInsufficientRead without writing if the last chunk is shorter than MinWriteSize",
+			func(dataSize, minWriteSize int, expectSizes []int64) {
+				var up *mockTusUploader
+				if len(expectSizes) > 0 {
+					up = mockUploader(len(expectSizes))
+				}
+				s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+				w.MinWriteSize = minWriteSize
+				data := tRandomData(dataSize)
+				rd := bytes.NewReader(data)
+				sent := dataSize - dataSize%256
+
+				n, err := w.ReadFrom(rd)
+				Ω(n).Should(BeEquivalentTo(dataSize))
+				Ω(err).Should(MatchError(ErrInsufficientRead))
+				Ω(err).Should(MatchError(ContainSubstring("have %d bytes, need %d", dataSize-sent, minWriteSize)))
+				Ω(s.Tell()).Should(BeEquivalentTo(sent))
+				Ω(w.Buffer()).Should(Equal(data[sent:]))
+				if up != nil {
+					Ω(requestSizes(up)).Should(Equal(expectSizes))
+					Ω(data[:sent]).Should(Equal(up.buf.Bytes()))
+				}
+
+				// The reader is exhausted, so the next call returns the same error and keeps the buffer
+				n, err = w.ReadFrom(rd)
+				Ω(n).Should(BeEquivalentTo(0))
+				Ω(err).Should(MatchError(ErrInsufficientRead))
+				Ω(s.Tell()).Should(BeEquivalentTo(sent))
+				Ω(w.Buffer()).Should(Equal(data[sent:]))
+			},
+			Entry("last chunk shorter than MinWriteSize", 1000, 233, []int64{256, 256, 256}),
+			Entry("last chunk shorter than MinWriteSize equal to chunk size", 1000, 256, []int64{256, 256, 256}),
+			Entry("data shorter than MinWriteSize", 100, 128, []int64{}),
+		)
+		DescribeTable("should fill the data left after partial accept up to MinWriteSize from the reader before writing",
+			func(acceptSize int, expectSizes []int64) {
+				up := mockUploader(len(expectSizes), acceptSize)
+				s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+				w.MinWriteSize = 128
+				data := tRandomData(1024)
+				rd := bytes.NewReader(data)
+
+				n, err := w.ReadFrom(rd)
+				Ω(n).Should(BeEquivalentTo(256))
+				Ω(err).Should(MatchError(ErrIncompleteWrite))
+				Ω(w.Buffer()).Should(Equal(data[acceptSize:256]))
+
+				Ω(w.ReadFrom(rd)).Should(BeEquivalentTo(768))
+				Ω(s.Tell()).Should(BeEquivalentTo(1024))
+				Ω(w.Buffer()).Should(BeEmpty())
+				Ω(requestSizes(up)).Should(Equal(expectSizes))
+				Ω(data).Should(Equal(up.buf.Bytes()))
+			},
+			// 256@0 -> 200 confirmed; next call: 56 left + 72 read = 128@200, 256@328, 256@584, 184@840
+			Entry("data left is shorter than MinWriteSize", 200, []int64{256, 128, 256, 256, 184}),
+			// 256@0 -> 100 confirmed; next call: 156@100, 256@256, 256@512, 256@768
+			Entry("data left is not shorter than MinWriteSize", 100, []int64{256, 156, 256, 256, 256}),
+		)
+		It("should return ErrInsufficientRead if the reader ends while filling the data left after partial accept", func() {
+			up := mockUploader(1, 200)
+			s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+			w.MinWriteSize = 128
+			data := tRandomData(300)
+			rd := bytes.NewReader(data)
+
+			// 256@0 -> 200 confirmed
+			_, err := w.ReadFrom(rd)
+			Ω(err).Should(MatchError(ErrIncompleteWrite))
+
+			// 56 left + 44 read = 100 bytes, which is shorter than MinWriteSize
+			n, err := w.ReadFrom(rd)
+			Ω(n).Should(BeEquivalentTo(44))
+			Ω(err).Should(MatchError(ErrInsufficientRead))
+			Ω(err).Should(MatchError(ContainSubstring("have 100 bytes, need 128")))
+			Ω(s.Tell()).Should(BeEquivalentTo(200))
+			Ω(w.Buffer()).Should(Equal(data[200:]))
+			Ω(up.requests).Should(HaveLen(1))
+		})
+		It("should return the read error and keep the data if the reader fails while filling the data left after partial accept", func() {
+			up := mockUploader(5, 200)
+			s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+			w.MinWriteSize = 128
+			data := tRandomData(1024)
+			errRead := errors.New("read error")
+
+			// 256@0 -> 200 confirmed
+			_, err := w.ReadFrom(bytes.NewReader(data[:256]))
+			Ω(err).Should(MatchError(ErrIncompleteWrite))
+
+			// 56 left + 20 read, then the reader fails
+			n, err := w.ReadFrom(io.MultiReader(bytes.NewReader(data[256:276]), iotest.ErrReader(errRead)))
+			Ω(n).Should(BeEquivalentTo(20))
+			Ω(err).Should(MatchError(errRead))
+			Ω(err).ShouldNot(MatchError(ErrInsufficientRead))
+			Ω(s.Tell()).Should(BeEquivalentTo(200))
+			Ω(w.Buffer()).Should(Equal(data[200:276]))
+
+			// 76 left + 52 read = 128@200, 256@328, 256@584, 184@840
+			Ω(w.ReadFrom(bytes.NewReader(data[276:]))).Should(BeEquivalentTo(748))
+			Ω(s.Tell()).Should(BeEquivalentTo(1024))
+			Ω(w.Buffer()).Should(BeEmpty())
+			Ω(requestSizes(up)).Should(Equal([]int64{256, 128, 256, 256, 184}))
+			Ω(data).Should(Equal(up.buf.Bytes()))
+		})
+		It("should not affect Flush, which sends the data shorter than MinWriteSize", func() {
+			up := mockUploader(1)
+			s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+			w.MinWriteSize = 128
+			data := tRandomData(100)
+
+			_, err := w.ReadFrom(bytes.NewReader(data))
+			Ω(err).Should(MatchError(ErrInsufficientRead))
+			Ω(up.requests).Should(BeEmpty())
+
+			Ω(w.Flush()).Should(Equal(100))
+			Ω(s.Tell()).Should(BeEquivalentTo(100))
+			Ω(w.Buffer()).Should(BeEmpty())
+			Ω(requestSizes(up)).Should(Equal([]int64{100}))
+			Ω(data).Should(Equal(up.buf.Bytes()))
+		})
+		DescribeTable("should not affect Write",
+			func(dataSize, minWriteSize int, expectSizes []int64) {
+				up := mockUploader(len(expectSizes))
+				s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
+				w.MinWriteSize = minWriteSize
+				data := tRandomData(dataSize)
+
+				Ω(w.Write(data)).Should(Equal(dataSize))
+				Ω(s.Tell()).Should(BeEquivalentTo(dataSize))
+				Ω(w.Buffer()).Should(BeEmpty())
+				Ω(requestSizes(up)).Should(Equal(expectSizes))
+				Ω(data).Should(Equal(up.buf.Bytes()))
+			},
+			Entry("last chunk shorter than MinWriteSize", 300, 128, []int64{256, 44}),
+			Entry("data shorter than MinWriteSize", 100, 128, []int64{100}),
+			Entry("MinWriteSize greater than chunk size", 300, 1024, []int64{256, 44}),
+		)
+	})
 	Context("Flush", func() {
 		It("should do nothing if the buffer is empty", func() {
 			s, w := newWriter(Upload{Location: "/foo/bar", RemoteSize: 1024}, 256)
