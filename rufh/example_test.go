@@ -41,11 +41,18 @@ func Example_resumable() {
 	// Resumable transfer the file in chunks of 2 MiB, one request per chunk. If the offsets get out of sync
 	// during the transfer, the server rejects the request and reports its offset in the error, which is then adopted.
 	w := tusgo.NewChunkedWriter(u, 2*1024*1024)
+	// Server may apply the `min-append-size` limit, set it to the ChunkedWriter to avoid sending smaller chunks
+	if u.Limits() != nil {
+		w.MinWriteSize = int(u.Limits().MinAppendSize)
+	}
 	for {
 		_, err := io.Copy(w, f)
-		if err == nil {
+		if err == nil || errors.Is(err, tusgo.ErrInsufficientRead) {
 			// All data is sent, mark the upload as complete
-			if _, err = u.Finalize(nil); err == nil {
+			var n int
+			n, err = u.Finalize(w.Buffer())
+			w.Advance(int64(n))
+			if err == nil {
 				break
 			}
 		}

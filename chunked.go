@@ -6,6 +6,13 @@ import (
 	"io"
 )
 
+// ErrInsufficientRead means that data was read from a reader, but the amount read is not sufficient to satisfy
+// a restriction or limit, such as a minimum size, set by the caller.
+//
+// Unlike [io.ErrUnexpectedEOF], it does not imply that a fixed-size block was expected or that the reader ended
+// prematurely. The read data is valid, and the error asks the caller to handle it in another way.
+var ErrInsufficientRead = errors.New("insufficient read")
+
 // NewChunkedWriter returns a ChunkedWriter that writes to w in chunks of at most chunkSize bytes. The internal
 // buffer of chunkSize bytes is allocated once and reused for the lifetime of the writer.
 //
@@ -34,6 +41,13 @@ func NewChunkedWriter(w io.Writer, chunkSize int) *ChunkedWriter {
 //
 // A ChunkedWriter is not safe for concurrent use.
 type ChunkedWriter struct {
+	// MinWriteSize is the minimum number of bytes that [ChunkedWriter.ReadFrom] passes to the underlying writer
+	// in a single call. It is intended for writers that reject writes smaller than a certain size.
+	//
+	// MinWriteSize must not exceed the chunk size. A zero or negative value means no minimum.
+	// It does not affect [ChunkedWriter.Write] and [ChunkedWriter.Flush].
+	MinWriteSize int
+
 	w io.Writer
 
 	// buf is the intermediate buffer where len(buf) equal to the chunk size.
@@ -44,13 +58,35 @@ type ChunkedWriter struct {
 	bufPtr []byte
 }
 
-// ReadFrom implements [io.ReaderFrom]. It reads r in chunks through the internal buffer and writes each chunk
+// ReadFrom implements [io.ReaderFrom]. It reads r strictly in chunks through the internal buffer and writes each chunk
 // to the underlying writer until r returns [io.EOF]. It returns the number of bytes read from r and the first
 // error encountered (if any).
 //
 // On a write error, the unaccepted data stays in the buffer (see [ChunkedWriter.Buffer]) and is written first
 // on the next call, so r does not need to be rewound.
+//
+// # Minimum write size
+//
+// If [ChunkedWriter.MinWriteSize] is set, each write to the underlying writer receives at least
+// MinWriteSize bytes. If the internal buffer becomes smaller than MinWriteSize (e.g. because writer partially
+// accepted a chunk), ReadFrom pulls the missing data from r up to MinWriteSize bytes before next writing.
+// So, method may read less than chunk from r at a time.
+//
+// If r reaches [io.EOF] before MinWriteSize bytes are available, ReadFrom returns [ErrInsufficientRead] without
+// writing to the underlying writer. The remaining data is kept and available through [ChunkedWriter.Buffer].
+// This typically happens at the end of r, when the last chunk is shorter than MinWriteSize.
+// Once r is exhausted, subsequent calls with the same r return ErrInsufficientRead again, so the caller should send
+// the remaining data in another way:
+//
+//	_, err := cw.ReadFrom(r)
+//	if errors.Is(err, tusgo.ErrInsufficientRead) {
+//		_, err = cw.Flush()  // ...or another way to deal with the remaining data
+//	}
 func (us *ChunkedWriter) ReadFrom(r io.Reader) (int64, error) {
+	if us.MinWriteSize > len(us.buf) {
+		return 0, fmt.Errorf("min write size %d is greater than chunk size %d", us.MinWriteSize, len(us.buf))
+	}
+
 	counterRd := &counterReader{Rd: r}
 
 	for {
@@ -61,6 +97,22 @@ func (us *ChunkedWriter) ReadFrom(r io.Reader) (int64, error) {
 			case errors.Is(err, io.EOF): // Reader is empty
 				return counterRd.BytesRead, nil
 			case errors.Is(err, io.ErrUnexpectedEOF): // Reader has ended early, upload the last chunk
+			case err != nil:
+				return counterRd.BytesRead, fmt.Errorf("read: %w", err)
+			}
+		}
+
+		// If the buffered data is shorter than MinWriteSize, read more from the reader to fill it up to MinWriteSize.
+		if l := len(us.bufPtr); l < us.MinWriteSize {
+			copy(us.buf, us.bufPtr)
+			n, err := io.ReadFull(counterRd, us.buf[l:us.MinWriteSize])
+			us.bufPtr = us.buf[:l+n]
+			switch {
+			case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+				return counterRd.BytesRead, fmt.Errorf(
+					"fill to min write size: %w: have %d bytes, need %d",
+					ErrInsufficientRead, len(us.bufPtr), us.MinWriteSize,
+				)
 			case err != nil:
 				return counterRd.BytesRead, fmt.Errorf("read: %w", err)
 			}
@@ -77,7 +129,7 @@ func (us *ChunkedWriter) ReadFrom(r io.Reader) (int64, error) {
 
 // Write writes p to the underlying writer in chunks, one call per chunk, and returns
 // the total number of bytes accepted and the first error encountered (if any).
-// Write does not use the internal buffer.
+// Write does not use the internal buffer, so it ignores [ChunkedWriter.MinWriteSize].
 //
 // On error, Write returns immediately; to resume, call Write again with p[n:].
 //
@@ -138,6 +190,8 @@ func (us *ChunkedWriter) Advance(n int64) bool {
 //
 // Flush returns all errors returned by the underlying writer. Call Flush again to resend the unconfirmed data
 // if the error occurred.
+//
+// Flush ignores [ChunkedWriter.MinWriteSize].
 func (us *ChunkedWriter) Flush() (int, error) {
 	if len(us.bufPtr) == 0 {
 		return 0, nil
