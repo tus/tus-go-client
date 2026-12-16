@@ -47,9 +47,12 @@ func Example_resumable() {
 	}
 	for {
 		_, err := io.Copy(w, f)
-		if err == nil {
+		if err == nil || errors.Is(err, tusgo.ErrInsufficientRead) {
 			// All data is sent, mark the upload as complete
-			if _, err = u.Finalize(nil); err == nil {
+			var n int
+			n, err = u.Finalize(w.Buffer())
+			w.Advance(int64(n))
+			if err == nil {
 				break
 			}
 		}
