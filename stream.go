@@ -110,6 +110,9 @@ type Stream struct {
 //
 // If data is read from r exceeds the upload size, UploadFrom returns [ErrTooLarge] and the number of bytes read from r.
 //
+// This method does not follow 307/308 redirects and returns [ErrUnexpectedResponse] in this case, because r
+// is not replayed as request body in subsequent requests.
+//
 // If Stream was created with checksum verification enabled, the server must support the "checksum-trailer" extension.
 func (rs *Stream) UploadFrom(r io.Reader) (int64, error) {
 	counterRd := &counterReader{Rd: r}
@@ -302,6 +305,7 @@ func (rs *Stream) doRequest(method, requestURL string, chunk []byte, stream io.R
 			req.Body = http.NoBody
 		} else {
 			req.Body = io.NopCloser(bytes.NewReader(chunk))
+			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(chunk)), nil }
 		}
 		req.ContentLength = int64(len(chunk))
 	} else {

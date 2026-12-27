@@ -1,6 +1,7 @@
 package tusgo
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,12 @@ func tRequest(method, location string, emptyHeaders []string) *mocha.MockBuilder
 
 func tReply(startReply *reply.StdReply) *reply.StdReply {
 	return startReply.Header("Tus-Resumable", "1.0.0")
+}
+
+// tRedirect makes the server redirect the request to redirectTo with the given status
+func tRedirect(srv *mocha.Mocha, method, location string, status int, redirectTo string) {
+	srv.AddMocks(tRequest(method, location, nil).
+		Reply(tReply(reply.Status(status)).Header("Location", redirectTo)))
 }
 
 // tErrResponse returns the response kept by the TusError found in err chain, or nil
@@ -956,6 +963,36 @@ var _ = Describe("Client", func() {
 				Ω(testClient.ExtraHeaders).Should(Equal(http.Header{"X-Extra": {"extra"}}))
 				Ω(u).Should(Equal(Upload{RemoteSize: 1024, Location: "/foo/bar", RemoteOffset: 512}))
 			})
+			DescribeTable("should follow the redirect and resend the body and headers",
+				func(status int) {
+					d, _ := io.ReadAll(io.LimitReader(rand.New(rand.NewSource(time.Now().UnixNano())), 512))
+					tRedirect(srvMock, http.MethodPost, "/", status, "/redirected")
+					srvMock.AddMocks(tRequest(http.MethodPost, "/redirected", []string{"Upload-Concat", "Upload-Defer-Length", "Upload-Checksum", "Upload-Offset"}).
+						Header("X-Extra", expect.ToEqual("extra")).
+						Header("Content-Type", expect.ToEqual("application/offset+octet-stream")).
+						Header("Content-Length", expect.ToEqual("512")).
+						Header("Upload-Length", expect.ToEqual("1024")).
+						Header("Upload-Metadata", expect.ToEqual("key "+base64.StdEncoding.EncodeToString([]byte("value")))).
+						Body(expect.ToEqual(d)).
+						Reply(tReply(reply.Created()).
+							Header("Location", "/foo/bar").
+							Header("Upload-Offset", "512")),
+					)
+					testClient.ExtraHeaders = extraHeaders
+
+					n, u, err := testClient.CreateUploadWithData(d, 1024, false, map[string]string{"key": "value"})
+					Ω(err).Should(Succeed())
+					Ω(n).Should(BeEquivalentTo(512))
+					Ω(u).Should(Equal(Upload{
+						Location:     "/foo/bar",
+						RemoteSize:   1024,
+						RemoteOffset: 512,
+						Metadata:     map[string]string{"key": "value"},
+					}))
+				},
+				Entry("307", http.StatusTemporaryRedirect),
+				Entry("308", http.StatusPermanentRedirect),
+			)
 			When("upload without metadata", func() {
 				DescribeTable("should upload data in one request",
 					func(dataLen int) {

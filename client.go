@@ -42,6 +42,32 @@ func NewClient(endpoint *url.URL) *Client {
 //   - [ErrUnsupportedFeature] -- the requested action needs a TUS extension that the server does not support
 //   - [ErrProtocol] -- an otherwise successful server response contains malformed data, e.g. a missing required HTTP header
 //   - [ErrUnexpectedResponse] -- the server responded with an unexpected status code
+//
+// # Timeouts
+//
+// By default, Client uses [http.DefaultClient] that has no timeout, so a request to an unresponsive server may block
+// indefinitely. Set [Client.Client] with custom timeout to bound each request, including reading the response body:
+//
+//	client.Client = &http.Client{Timeout: 30 * time.Second}
+//
+// Per-request deadlines can be set in [Client.DoRequest] callback:
+//
+//	client.DoRequest = func(req *http.Request) (*http.Response, error) {
+//		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+//		defer cancel()
+//		return http.DefaultClient.Do(req.WithContext(ctx))
+//	}
+//
+// # Redirects
+//
+// [http.Client] follows up to 10 redirects by default, and this library does not change this behavior. If it's
+// needed to disable them, the standard way is to use [http.Client.CheckRedirect]:
+//
+//	client.Client = &http.Client{
+//		CheckRedirect: func(*http.Request, []*http.Request) error {
+//			return http.ErrUseLastResponse
+//		},
+//	}
 type Client struct {
 	// ExtraHeaders are the additional HTTP headers sent with every request to the server.
 	// They may be used for authentication, cache control, etc.

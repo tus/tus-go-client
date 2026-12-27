@@ -304,6 +304,49 @@ var _ = Describe("Stream", func() {
 			Ω(spy.calls).Should(Equal([]requestCall{{http.MethodPatch, srvMock.URL() + "/foo/bar"}}))
 			Ω(testClient.ExtraHeaders).Should(Equal(http.Header{"X-Extra": {"extra"}}))
 		})
+		DescribeTable("should follow the redirect and resend the body and headers",
+			func(status int) {
+				data, _ := io.ReadAll(io.LimitReader(rand.New(rand.NewSource(time.Now().UnixNano())), 512))
+				tRedirect(srvMock, http.MethodPatch, "/foo/bar", status, "/foo/redirected")
+				srvMock.AddMocks(tRequest(http.MethodPatch, "/foo/redirected", emptyHeaders).
+					Header("X-Extra", expect.ToEqual("extra")).
+					Header("Content-Type", expect.ToEqual("application/offset+octet-stream")).
+					Header("Content-Length", expect.ToEqual("512")).
+					Header("Upload-Offset", expect.ToEqual("100")).
+					Body(expect.ToEqual(data)).
+					Reply(tReply(reply.NoContent()).Header("Upload-Offset", "612")),
+				)
+				testClient.ExtraHeaders = http.Header{"X-Extra": {"extra"}}
+				s, err := NewStream(testClient, Upload{Location: "/foo/bar", RemoteSize: 1024, RemoteOffset: 100})
+				Ω(err).ShouldNot(HaveOccurred())
+
+				Ω(s.Write(data)).Should(Equal(512))
+				Ω(s.Tell()).Should(BeEquivalentTo(612))
+			},
+			Entry("307", http.StatusTemporaryRedirect),
+			Entry("308", http.StatusPermanentRedirect),
+		)
+		DescribeTable("should follow the redirect and resend the checksum header",
+			func(status int) {
+				testClient.caps.Extensions = append(testClient.caps.Extensions, "checksum")
+				data, _ := io.ReadAll(io.LimitReader(rand.New(rand.NewSource(time.Now().UnixNano())), 512))
+				sum := sha1.Sum(data)
+				tRedirect(srvMock, http.MethodPatch, "/foo/bar", status, "/foo/redirected")
+				srvMock.AddMocks(tRequest(http.MethodPatch, "/foo/redirected", nil).
+					Header("Upload-Checksum", expect.ToEqual("sha1 "+base64.StdEncoding.EncodeToString(sum[:]))).
+					Header("Upload-Offset", expect.ToEqual("0")).
+					Body(expect.ToEqual(data)).
+					Reply(tReply(reply.NoContent()).Header("Upload-Offset", "512")),
+				)
+				s, err := NewStreamWithChecksum(testClient, Upload{Location: "/foo/bar", RemoteSize: 1024}, "sha1")
+				Ω(err).ShouldNot(HaveOccurred())
+
+				Ω(s.Write(data)).Should(Equal(512))
+				Ω(s.Tell()).Should(BeEquivalentTo(512))
+			},
+			Entry("307", http.StatusTemporaryRedirect),
+			Entry("308", http.StatusPermanentRedirect),
+		)
 		Context("DeclareSize", func() {
 			It("should send the size without data and keep the offset", func() {
 				testClient.caps.Extensions = append(testClient.caps.Extensions, "creation-defer-length")
@@ -370,6 +413,26 @@ var _ = Describe("Stream", func() {
 					return s.DeclareSize(1024)
 				})
 			})
+			DescribeTable("should follow the redirect and resend the headers with empty body",
+				func(status int) {
+					testClient.caps.Extensions = append(testClient.caps.Extensions, "creation-defer-length")
+					tRedirect(srvMock, http.MethodPatch, "/foo/bar", status, "/foo/redirected")
+					srvMock.AddMocks(tRequest(http.MethodPatch, "/foo/redirected", []string{"Upload-Concat", "Upload-Defer-Length", "Upload-Metadata", "Upload-Checksum"}).
+						Header("Upload-Length", expect.ToEqual("1024")).
+						Header("Upload-Offset", expect.ToEqual("100")).
+						Header("Content-Length", expect.ToEqual("0")).
+						Reply(tReply(reply.NoContent()).Header("Upload-Offset", "100")),
+					)
+					s, err := NewStream(testClient, Upload{Location: "/foo/bar", RemoteSize: SizeUnknown, RemoteOffset: 100})
+					Ω(err).ShouldNot(HaveOccurred())
+
+					Ω(s.DeclareSize(1024)).Should(Succeed())
+					Ω(s.Size()).Should(BeEquivalentTo(1024))
+					Ω(s.Tell()).Should(BeEquivalentTo(100))
+				},
+				Entry("307", http.StatusTemporaryRedirect),
+				Entry("308", http.StatusPermanentRedirect),
+			)
 		})
 		Context("Sync", func() {
 			DescribeTable("should sync local offset and size with remote ones and return the offset delta",
@@ -580,6 +643,27 @@ var _ = Describe("Stream", func() {
 				Entry("403", http.StatusForbidden, ErrCannotUpload),
 				Entry("404", http.StatusNotFound, ErrUploadDoesNotExist),
 				Entry("413", http.StatusRequestEntityTooLarge, ErrTooLarge),
+			)
+			DescribeTable("should not follow the redirect, because the reader cannot be replayed",
+				func(status int) {
+					// No mock for the redirect target: if the client followed the redirect, mocha would reply
+					// with a "no match" status instead of the redirect one
+					tRedirect(srvMock, http.MethodPatch, "/foo/bar", status, "/foo/redirected")
+					s, err := NewStream(testClient, Upload{Location: "/foo/bar", RemoteSize: 1024, RemoteOffset: 100})
+					Ω(err).ShouldNot(HaveOccurred())
+
+					n, err := s.UploadFrom(bytes.NewReader(make([]byte, 512)))
+					Ω(err).Should(MatchError(ErrUnexpectedResponse))
+					Ω(tErrResponse(err)).Should(And(
+						HaveHTTPStatus(status),
+						HaveHTTPHeaderWithValue("Location", "/foo/redirected"),
+					))
+					Ω(n).Should(BeZero())
+					Ω(s.Tell()).Should(BeEquivalentTo(100))
+					Ω(s.Size()).Should(BeEquivalentTo(1024))
+				},
+				Entry("307", http.StatusTemporaryRedirect),
+				Entry("308", http.StatusPermanentRedirect),
 			)
 			It("should return error if checksum-trailer extension is not active", func() {
 				testClient.caps.Extensions = append(testClient.caps.Extensions, "checksum")
