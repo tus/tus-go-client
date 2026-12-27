@@ -70,18 +70,19 @@ type ChunkedWriter struct {
 // If [ChunkedWriter.MinWriteSize] is set, each write to the underlying writer receives at least
 // MinWriteSize bytes. If the internal buffer becomes smaller than MinWriteSize (e.g. because writer partially
 // accepted a chunk), ReadFrom pulls the missing data from r up to MinWriteSize bytes before next writing.
-// So, method may read less than chunk from r at a time.
+// So, method may read less than chunk size from r at a time.
 //
-// If r reaches [io.EOF] before MinWriteSize bytes are available, ReadFrom returns [ErrInsufficientRead] without
-// writing to the underlying writer. The remaining data is kept and available through [ChunkedWriter.Buffer].
-// This typically happens at the end of r, when the last chunk is shorter than MinWriteSize.
-// Once r is exhausted, subsequent calls with the same r return ErrInsufficientRead again, so the caller should send
-// the remaining data in another way:
+// Once r is exhausted before MinWriteSize bytes are available, ReadFrom returns [ErrInsufficientRead] keeping the
+// data in buffer available by [ChunkedWriter.Buffer] without writing. This typically happens at the end of r,
+// when the last chunk is shorter than MinWriteSize. Repeated calls with the same r return ErrInsufficientRead again,
+// so the caller should send the remaining data in another way:
 //
 //	_, err := cw.ReadFrom(r)
 //	if errors.Is(err, tusgo.ErrInsufficientRead) {
 //		_, err = cw.Flush()  // ...or another way to deal with the remaining data
 //	}
+//
+// If [ChunkedWriter.MinWriteSize] is not set, ReadFrom does not return ErrInsufficientRead.
 func (us *ChunkedWriter) ReadFrom(r io.Reader) (int64, error) {
 	if us.MinWriteSize > len(us.buf) {
 		return 0, fmt.Errorf("min write size %d is greater than chunk size %d", us.MinWriteSize, len(us.buf))

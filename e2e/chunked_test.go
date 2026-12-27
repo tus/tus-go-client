@@ -156,4 +156,183 @@ var _ = Describe("ChunkedWriter", func() {
 		Expect(n).To(BeEquivalentTo(dataSize - 1000))
 		Expect(srv.StoredData(u.Location)).To(Equal(data))
 	})
+
+	Context("MinWriteSize", func() {
+		const (
+			fullChunksSize = (chunks - 1) * chunkSize
+			// 4096 bytes
+			lastChunkSize = dataSize - fullChunksSize
+		)
+
+		// fullChunks returns the sizes of n full chunks followed by the given sizes.
+		fullChunks := func(n int, rest ...int64) []int64 {
+			res := make([]int64, n, n+len(rest))
+			for i := range res {
+				res[i] = chunkSize
+			}
+			return append(res, rest...)
+		}
+
+		DescribeTable("should transfer all data if the last chunk is not shorter than MinWriteSize",
+			func(minWriteSize int) {
+				s, w := newChunkedWriter(cl, u, chunkSize)
+				w.MinWriteSize = minWriteSize
+
+				n, err := w.ReadFrom(readerOnly{bytes.NewReader(data)})
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(n).To(BeEquivalentTo(dataSize))
+				Expect(s.Tell()).To(BeEquivalentTo(dataSize))
+				Expect(w.Buffer()).To(BeEmpty())
+				Expect(patches.Sizes()).To(Equal(fullChunks(chunks-1, lastChunkSize)))
+				Expect(srv.StoredData(u.Location)).To(Equal(data))
+			},
+			Entry("last chunk longer than MinWriteSize", lastChunkSize-1),
+			Entry("last chunk equal to MinWriteSize", lastChunkSize),
+		)
+
+		It("should keep the last chunk shorter than MinWriteSize in the buffer and complete the upload with Flush", func() {
+			s, w := newChunkedWriter(cl, u, chunkSize)
+			w.MinWriteSize = lastChunkSize + 1
+			rd := readerOnly{bytes.NewReader(data)}
+
+			n, err := w.ReadFrom(rd)
+
+			Expect(err).To(MatchError(tusgo.ErrInsufficientRead))
+			Expect(n).To(BeEquivalentTo(dataSize))
+			Expect(s.Tell()).To(BeEquivalentTo(fullChunksSize))
+			Expect(w.Buffer()).To(Equal(data[fullChunksSize:]))
+			Expect(patches.Sizes()).To(Equal(fullChunks(chunks - 1)))
+			Expect(srv.StoredData(u.Location)).To(Equal(data[:fullChunksSize]))
+
+			// The reader is exhausted, so the next call does not send anything and keeps the buffer
+			n, err = w.ReadFrom(rd)
+			Expect(err).To(MatchError(tusgo.ErrInsufficientRead))
+			Expect(n).To(BeEquivalentTo(0))
+			Expect(w.Buffer()).To(Equal(data[fullChunksSize:]))
+			Expect(patches.Count()).To(BeEquivalentTo(chunks - 1))
+
+			// Flush ignores MinWriteSize
+			Expect(w.Flush()).To(Equal(lastChunkSize))
+
+			Expect(s.Tell()).To(BeEquivalentTo(dataSize))
+			Expect(w.Buffer()).To(BeEmpty())
+			Expect(patches.Sizes()).To(Equal(fullChunks(chunks-1, lastChunkSize)))
+			Expect(srv.StoredData(u.Location)).To(Equal(data))
+
+			got, err := cl.GetUpload(u.Location)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.RemoteOffset).To(BeEquivalentTo(dataSize))
+		})
+
+		It("should not send anything if the whole data is shorter than MinWriteSize", func() {
+			small, err := cl.CreateUpload(1000, false, nil)
+			Expect(err).NotTo(HaveOccurred())
+			s, w := newChunkedWriter(cl, small, chunkSize)
+			w.MinWriteSize = 1001
+
+			n, err := w.ReadFrom(readerOnly{bytes.NewReader(data[:1000])})
+
+			Expect(err).To(MatchError(tusgo.ErrInsufficientRead))
+			Expect(n).To(BeEquivalentTo(1000))
+			Expect(s.Tell()).To(BeEquivalentTo(0))
+			Expect(w.Buffer()).To(Equal(data[:1000]))
+			Expect(patches.Count()).To(BeEquivalentTo(0))
+			Expect(srv.StoredData(small.Location)).To(BeEmpty())
+		})
+
+		It("should not affect Write", func() {
+			s, w := newChunkedWriter(cl, u, chunkSize)
+			w.MinWriteSize = chunkSize
+
+			n, err := w.Write(data)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(Equal(dataSize))
+			Expect(s.Tell()).To(BeEquivalentTo(dataSize))
+			Expect(patches.Sizes()).To(Equal(fullChunks(chunks-1, lastChunkSize)))
+			Expect(srv.StoredData(u.Location)).To(Equal(data))
+		})
+
+		It("should fill the data left after partial accept up to MinWriteSize from the reader before resending", func() {
+			const (
+				minWriteSize = chunkSize / 2
+				// The server accepts the second chunk except its last 1000 bytes, which is shorter than MinWriteSize
+				accepted = 2*chunkSize - 1000
+				// The rest of the data after the filled-up request
+				rest = dataSize - accepted - minWriteSize
+			)
+			patches := tusdtest.NewRequestCounter(http.MethodPatch)
+			srv := tusdtest.StartServer(nil, tusdtest.Chain(
+				patches.Middleware,
+				tusdtest.InjectFault(http.MethodPatch, 2, tusdtest.AcceptOnly(chunkSize-1000)),
+			))
+			cl := newClient(srv)
+			u, err := cl.CreateUpload(dataSize, false, nil)
+			Expect(err).NotTo(HaveOccurred())
+			s, w := newChunkedWriter(cl, u, chunkSize)
+			w.MinWriteSize = minWriteSize
+			rd := readerOnly{bytes.NewReader(data)}
+
+			n, err := w.ReadFrom(rd)
+			Expect(err).To(MatchError(tusgo.ErrIncompleteWrite))
+			Expect(n).To(BeEquivalentTo(2 * chunkSize))
+			Expect(s.Tell()).To(BeEquivalentTo(accepted))
+			Expect(w.Buffer()).To(Equal(data[accepted : 2*chunkSize]))
+
+			n, err = w.ReadFrom(rd)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(BeEquivalentTo(dataSize - 2*chunkSize))
+			Expect(s.Tell()).To(BeEquivalentTo(dataSize))
+			Expect(w.Buffer()).To(BeEmpty())
+			// 1000 bytes left + 7192 bytes read are sent in one request, then the reading goes on in full chunks
+			Expect(patches.Sizes()).To(Equal(append(
+				fullChunks(2, minWriteSize),
+				fullChunks(rest/chunkSize, rest%chunkSize)...,
+			)))
+			Expect(srv.StoredData(u.Location)).To(Equal(data))
+		})
+
+		It("should return ErrInsufficientRead if the reader ends while filling the data left after partial accept", func() {
+			const (
+				size         = chunkSize + 3000
+				minWriteSize = chunkSize / 2
+				// The server accepts the first chunk except its last 1000 bytes
+				accepted = chunkSize - 1000
+			)
+			patches := tusdtest.NewRequestCounter(http.MethodPatch)
+			srv := tusdtest.StartServer(nil, tusdtest.Chain(
+				patches.Middleware,
+				tusdtest.InjectFault(http.MethodPatch, 1, tusdtest.AcceptOnly(accepted)),
+			))
+			cl := newClient(srv)
+			u, err := cl.CreateUpload(size, false, nil)
+			Expect(err).NotTo(HaveOccurred())
+			s, w := newChunkedWriter(cl, u, chunkSize)
+			w.MinWriteSize = minWriteSize
+			src := data[:size]
+			rd := readerOnly{bytes.NewReader(src)}
+
+			_, err = w.ReadFrom(rd)
+			Expect(err).To(MatchError(tusgo.ErrIncompleteWrite))
+			Expect(s.Tell()).To(BeEquivalentTo(accepted))
+
+			// 1000 bytes left + 3000 bytes read is still shorter than MinWriteSize
+			n, err := w.ReadFrom(rd)
+
+			Expect(err).To(MatchError(tusgo.ErrInsufficientRead))
+			Expect(n).To(BeEquivalentTo(3000))
+			Expect(s.Tell()).To(BeEquivalentTo(accepted))
+			Expect(w.Buffer()).To(Equal(src[accepted:]))
+			Expect(patches.Sizes()).To(Equal([]int64{chunkSize}))
+
+			Expect(w.Flush()).To(Equal(4000))
+
+			Expect(s.Tell()).To(BeEquivalentTo(size))
+			Expect(w.Buffer()).To(BeEmpty())
+			Expect(patches.Sizes()).To(Equal([]int64{chunkSize, 4000}))
+			Expect(srv.StoredData(u.Location)).To(Equal(src))
+		})
+	})
 })

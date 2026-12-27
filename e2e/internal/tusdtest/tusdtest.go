@@ -13,6 +13,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"sync"
 	"sync/atomic"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -90,10 +92,13 @@ func RandomData(n int) []byte {
 	return data
 }
 
-// RequestCounter is a middleware that counts the requests with the given method.
+// RequestCounter is a middleware that counts the requests with the given method and records their body sizes.
 type RequestCounter struct {
 	method string
 	count  atomic.Int64
+
+	mu    sync.Mutex
+	sizes []int64
 }
 
 // NewRequestCounter returns a counter of the requests with the given method.
@@ -106,11 +111,22 @@ func (rc *RequestCounter) Count() int64 {
 	return rc.count.Load()
 }
 
+// Sizes returns the Content-Length of every request counted so far, in the order they were received. The size is the
+// one declared by the client, regardless of how much of the body tusd has actually read.
+func (rc *RequestCounter) Sizes() []int64 {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return slices.Clone(rc.sizes)
+}
+
 // Middleware counts the request and passes it to next.
 func (rc *RequestCounter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == rc.method {
 			rc.count.Add(1)
+			rc.mu.Lock()
+			rc.sizes = append(rc.sizes, r.ContentLength)
+			rc.mu.Unlock()
 		}
 		next.ServeHTTP(w, r)
 	})
